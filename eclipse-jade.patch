@@ -1,4 +1,4 @@
-From a7ee7ca0e04d989d93702789bf14b72948ecbc0b Mon Sep 17 00:00:00 2001
+From 687c337fd6d04e5371f906c8ce442bc2c026e363 Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
@@ -6,13 +6,13 @@ Subject: [PATCH] Add Jade Lite parity features
 ---
  JADE-LITE-PARITY.md                    | 201 ++++++++++++++++++
  LABELS.md                              |  10 +
- src/hacks/Creator/EditorAutoBackup.cpp | 135 ++++++++++++
+ src/hacks/Creator/EditorAutoBackup.cpp | 136 ++++++++++++
  src/hacks/Creator/ZoomBypass.cpp       |  58 +++++
- src/hacks/Global/CustomBackground.cpp  |  81 +++++++
+ src/hacks/Global/CustomBackground.cpp  |  82 ++++++++
  src/hacks/Global/FrameTiming.cpp       | 184 ++++++++++++++++
  src/hacks/Global/IgnoreEscape.cpp      |  54 +++++
  src/hacks/Global/Optimize.cpp          |  85 ++++++++
- src/hacks/Global/SaveBackups.cpp       | 131 ++++++++++++
+ src/hacks/Global/SaveBackups.cpp       | 132 ++++++++++++
  src/hacks/Global/WindowTweaks.cpp      |  92 ++++++++
  src/hacks/Labels/InputDisplay.cpp      | 135 ++++++++++++
  src/hacks/Labels/Labels.cpp            |   5 +
@@ -22,16 +22,16 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Level/NoEffects.cpp          |  82 ++++++++
  src/hacks/Level/PracticeTools.cpp      | 164 +++++++++++++++
  src/hacks/Level/VisualOverlays.cpp     | 281 +++++++++++++++++++++++++
- src/hacks/Player/ClickSounds.cpp       | 170 +++++++++++++++
+ src/hacks/Player/ClickSounds.cpp       | 171 +++++++++++++++
  src/hacks/Player/InputMods.cpp         |  94 +++++++++
  src/hacks/Player/MovementMods.cpp      | 114 ++++++++++
  src/hacks/Player/Noclip.cpp            |  16 ++
- src/hacks/Shortcuts/ExtraShortcuts.cpp | 135 ++++++++++++
+ src/hacks/Shortcuts/ExtraShortcuts.cpp | 136 ++++++++++++
  src/modules/i18n/builtin-strings.cpp   | 161 ++++++++++++++
  src/modules/i18n/translations.cpp      |  21 ++
  src/modules/i18n/translations.hpp      |   5 +
  translations-en_US-additions.json      | 148 +++++++++++++
- 27 files changed, 2995 insertions(+)
+ 27 files changed, 3000 insertions(+)
  create mode 100644 JADE-LITE-PARITY.md
  create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
  create mode 100644 src/hacks/Creator/ZoomBypass.cpp
@@ -292,10 +292,11 @@ index 40be5da..479a50a 100644
  
 diff --git a/src/hacks/Creator/EditorAutoBackup.cpp b/src/hacks/Creator/EditorAutoBackup.cpp
 new file mode 100644
-index 0000000..62d3598
+index 0000000..9467e4b
 --- /dev/null
 +++ b/src/hacks/Creator/EditorAutoBackup.cpp
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,136 @@
++#include <asp/fs/fs.hpp>
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
 +#include <modules/gui/components/button.hpp>
@@ -497,10 +498,11 @@ index 0000000..1292bc3
 +}
 diff --git a/src/hacks/Global/CustomBackground.cpp b/src/hacks/Global/CustomBackground.cpp
 new file mode 100644
-index 0000000..1dff628
+index 0000000..64e17c0
 --- /dev/null
 +++ b/src/hacks/Global/CustomBackground.cpp
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,82 @@
++#include <asp/fs/fs.hpp>
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
 +#include <modules/gui/components/button.hpp>
@@ -925,10 +927,11 @@ index 0000000..8bc1a62
 +}
 diff --git a/src/hacks/Global/SaveBackups.cpp b/src/hacks/Global/SaveBackups.cpp
 new file mode 100644
-index 0000000..25ece09
+index 0000000..ee12e0d
 --- /dev/null
 +++ b/src/hacks/Global/SaveBackups.cpp
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,132 @@
++#include <asp/fs/fs.hpp>
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
 +#include <modules/gui/components/button.hpp>
@@ -2313,10 +2316,11 @@ index 0000000..b144129
 +}
 diff --git a/src/hacks/Player/ClickSounds.cpp b/src/hacks/Player/ClickSounds.cpp
 new file mode 100644
-index 0000000..3d92ed6
+index 0000000..6ab08f4
 --- /dev/null
 +++ b/src/hacks/Player/ClickSounds.cpp
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,171 @@
++#include <asp/fs/fs.hpp>
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
 +#include <modules/gui/components/button.hpp>
@@ -2750,10 +2754,11 @@ index 3bc984b..bd7b4f9 100644
  
 diff --git a/src/hacks/Shortcuts/ExtraShortcuts.cpp b/src/hacks/Shortcuts/ExtraShortcuts.cpp
 new file mode 100644
-index 0000000..6444e07
+index 0000000..09f9e7b
 --- /dev/null
 +++ b/src/hacks/Shortcuts/ExtraShortcuts.cpp
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,136 @@
++#include <asp/fs/fs.hpp>
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
 +#include <modules/gui/components/button.hpp>
@@ -2815,7 +2820,7 @@ index 0000000..6444e07
 +        }
 +
 +        static void restartGame() {
-+            geode::utils::game::restart();
++            geode::utils::game::restart(true); // save data before restarting
 +        }
 +
 +        static void openResourcesFolder() {
