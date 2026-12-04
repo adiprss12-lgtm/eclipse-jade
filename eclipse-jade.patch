@@ -1,4 +1,4 @@
-From 687c337fd6d04e5371f906c8ce442bc2c026e363 Mon Sep 17 00:00:00 2001
+From 48689accd3fd441fbe9801b879de3b0c375a1bec Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
@@ -12,7 +12,7 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Global/FrameTiming.cpp       | 184 ++++++++++++++++
  src/hacks/Global/IgnoreEscape.cpp      |  54 +++++
  src/hacks/Global/Optimize.cpp          |  85 ++++++++
- src/hacks/Global/SaveBackups.cpp       | 132 ++++++++++++
+ src/hacks/Global/SaveBackups.cpp       | 127 +++++++++++
  src/hacks/Global/WindowTweaks.cpp      |  92 ++++++++
  src/hacks/Labels/InputDisplay.cpp      | 135 ++++++++++++
  src/hacks/Labels/Labels.cpp            |   5 +
@@ -31,7 +31,7 @@ Subject: [PATCH] Add Jade Lite parity features
  src/modules/i18n/translations.cpp      |  21 ++
  src/modules/i18n/translations.hpp      |   5 +
  translations-en_US-additions.json      | 148 +++++++++++++
- 27 files changed, 3000 insertions(+)
+ 27 files changed, 2995 insertions(+)
  create mode 100644 JADE-LITE-PARITY.md
  create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
  create mode 100644 src/hacks/Creator/ZoomBypass.cpp
@@ -927,10 +927,10 @@ index 0000000..8bc1a62
 +}
 diff --git a/src/hacks/Global/SaveBackups.cpp b/src/hacks/Global/SaveBackups.cpp
 new file mode 100644
-index 0000000..ee12e0d
+index 0000000..6f1fcc7
 --- /dev/null
 +++ b/src/hacks/Global/SaveBackups.cpp
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,127 @@
 +#include <asp/fs/fs.hpp>
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
@@ -1012,14 +1012,9 @@ index 0000000..ee12e0d
 +
 +            auto source = geode::dirs::getSaveDir();
 +            for (auto file : SAVE_FILES) {
-+                auto from = source / file;
-+                if (!from.exists()) continue;
-+
-+                auto data = geode::utils::file::readBinary(from);
-+                if (!data) {
-+                    geode::log::warn("Failed to read {} for backup: {}", file, data.unwrapErr());
-+                    continue;
-+                }
++                // files that don't exist (e.g. the "2" copies) simply fail to read and are skipped
++                auto data = geode::utils::file::readBinary(source / file);
++                if (!data) continue;
 +
 +                auto res = geode::utils::file::writeBinary(target / fmt::format("{}_{}", stamp, file), data.unwrap());
 +                if (!res) geode::log::warn("Failed to write backup of {}: {}", file, res.unwrapErr());
@@ -1575,7 +1570,7 @@ index 0000000..5e5567c
 +#endif
 diff --git a/src/hacks/Level/HideElements.cpp b/src/hacks/Level/HideElements.cpp
 new file mode 100644
-index 0000000..5d0cca2
+index 0000000..59ecfde
 --- /dev/null
 +++ b/src/hacks/Level/HideElements.cpp
 @@ -0,0 +1,190 @@
@@ -1721,7 +1716,7 @@ index 0000000..5d0cca2
 +            int unk2
 +        ) override {
 +            if (!m_isEditor && colorID == 1000) // 1000 = BG color channel
-+                color = {0, 0, 0};
++                color = cocos2d::ccColor3B{0, 0, 0};
 +
 +            GJBaseGameLayer::updateColor(
 +                color, fadeTime, colorID, blending, opacity, copyHSV,
@@ -1771,7 +1766,7 @@ index 0000000..5d0cca2
 +}
 diff --git a/src/hacks/Level/NoEffects.cpp b/src/hacks/Level/NoEffects.cpp
 new file mode 100644
-index 0000000..4be2b8b
+index 0000000..d7cf743
 --- /dev/null
 +++ b/src/hacks/Level/NoEffects.cpp
 @@ -0,0 +1,82 @@
@@ -1825,7 +1820,7 @@ index 0000000..4be2b8b
 +        void clearShake() {
 +            m_gameState.m_cameraShakeDuration = 0.f;
 +            m_gameState.m_cameraShakeStrength = 0.f;
-+            m_gameState.m_cameraShakeOffset = {0.f, 0.f};
++            m_gameState.m_cameraShakeOffset = cocos2d::CCPoint(0.f, 0.f);
 +        }
 +
 +        void update(float dt) override {
