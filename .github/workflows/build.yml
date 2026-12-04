@@ -1,0 +1,38 @@
+name: Build Eclipse with Jade features
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build for Windows
+    runs-on: windows-latest
+
+    steps:
+      - name: Keep line endings unchanged
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Get this repository (contains the patch)
+        uses: actions/checkout@v7
+
+      - name: Download Eclipse and add the new features
+        shell: bash
+        run: |
+          git clone https://git.eclipse.menu/EclipseMenu/EclipseMenu.git eclipse
+          cd eclipse
+          git checkout 439315c7c5 || echo "Commit not found, using latest Eclipse"
+          git apply --whitespace=nowarn ../eclipse-jade.patch
+
+      - name: Build the mod
+        id: build
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          path: eclipse
+
+      - name: Upload the .geode file
+        uses: actions/upload-artifact@v7
+        with:
+          name: Eclipse-with-Jade-features
+          path: ${{ steps.build.outputs.build-output }}
