@@ -1,4 +1,4 @@
-From a96de23a6153fedf13aaf1b4b0d3d0a9ee6bd5b4 Mon Sep 17 00:00:00 2001
+From 3cb12417bd0598d046d8719155479f1ce14ff81d Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
@@ -18,7 +18,7 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Labels/Labels.cpp            |   5 +
  src/hacks/Labels/SessionStats.cpp      |  86 ++++
  src/hacks/Level/AutoDeafen.cpp         | 214 +++++++++
- src/hacks/Level/CustomStartPos.cpp     | 613 +++++++++++++++++++++++++
+ src/hacks/Level/CustomStartPos.cpp     | 616 +++++++++++++++++++++++++
  src/hacks/Level/EndScreenInfo.cpp      | 315 +++++++++++++
  src/hacks/Level/HideElements.cpp       | 190 ++++++++
  src/hacks/Level/NoEffects.cpp          | 167 +++++++
@@ -26,7 +26,7 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Level/ShadowMode.cpp         | 584 +++++++++++++++++++++++
  src/hacks/Level/StartPosShared.hpp     |   9 +
  src/hacks/Level/StartPosSwitcher.cpp   |  14 +-
- src/hacks/Level/VisualOverlays.cpp     | 281 ++++++++++++
+ src/hacks/Level/VisualOverlays.cpp     | 281 +++++++++++
  src/hacks/Player/ClickSounds.cpp       | 171 +++++++
  src/hacks/Player/InputMods.cpp         |  94 ++++
  src/hacks/Player/MovementMods.cpp      | 114 +++++
@@ -36,7 +36,7 @@ Subject: [PATCH] Add Jade Lite parity features
  src/modules/i18n/translations.cpp      |  21 +
  src/modules/i18n/translations.hpp      |   5 +
  translations-en_US-additions.json      | 182 ++++++++
- 32 files changed, 5199 insertions(+), 3 deletions(-)
+ 32 files changed, 5202 insertions(+), 3 deletions(-)
  create mode 100644 JADE-LITE-PARITY.md
  create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
  create mode 100644 src/hacks/Creator/ZoomBypass.cpp
@@ -2098,10 +2098,10 @@ index 0000000..1fbb470
 +#endif
 diff --git a/src/hacks/Level/CustomStartPos.cpp b/src/hacks/Level/CustomStartPos.cpp
 new file mode 100644
-index 0000000..e08bfcb
+index 0000000..14fd42d
 --- /dev/null
 +++ b/src/hacks/Level/CustomStartPos.cpp
-@@ -0,0 +1,613 @@
+@@ -0,0 +1,616 @@
 +#include <asp/fs/fs.hpp>
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
@@ -2404,7 +2404,7 @@ index 0000000..e08bfcb
 +                }
 +
 +                f->m_markers->removeAllChildren();
-+                bool show = f->m_injected && config::get<"level.customstartpos.markers", bool>(true);
++                bool show = f->m_injected && config::get<"level.customstartpos.showmarkers", bool>(false);
 +                f->m_markers->setVisible(show);
 +                if (!show) return;
 +
@@ -2675,7 +2675,10 @@ index 0000000..e08bfcb
 +            void init() override {
 +                config::setIfEmpty("level.customstartpos", false);
 +                config::setIfEmpty("level.customstartpos.autoselect", true);
-+                config::setIfEmpty("level.customstartpos.markers", true);
++                // markers are off by default now (they show GD's "StartPos" icon in the level); the old
++                // setting defaulted to on, so it's dropped instead of carried over
++                if (config::has("level.customstartpos.markers")) config::erase("level.customstartpos.markers");
++                config::setIfEmpty("level.customstartpos.showmarkers", false);
 +                config::setIfEmpty("level.customstartpos.save", true);
 +
 +                auto tab = gui::MenuTab::find("tab.level");
@@ -2699,7 +2702,7 @@ index 0000000..e08bfcb
 +                              ->setDescription()
 +                              ->callback(withPlayLayer<&CustomStartPosPLHook::clearAll>);
 +                       options->addToggle("level.customstartpos.autoselect")->setDescription();
-+                       options->addToggle("level.customstartpos.markers")
++                       options->addToggle("level.customstartpos.showmarkers")
 +                              ->setDescription()
 +                              ->callback([](bool) {
 +                                  if (auto* pl = utils::get<PlayLayer>())
@@ -5096,7 +5099,7 @@ index 0000000..09f9e7b
 +}
 diff --git a/src/modules/i18n/builtin-strings.cpp b/src/modules/i18n/builtin-strings.cpp
 new file mode 100644
-index 0000000..27bed8a
+index 0000000..24374a0
 --- /dev/null
 +++ b/src/modules/i18n/builtin-strings.cpp
 @@ -0,0 +1,195 @@
@@ -5165,8 +5168,8 @@ index 0000000..27bed8a
 +            {"level.customstartpos.clear.desc", "Removes every custom StartPos in this level. Press twice to confirm."},
 +            {"level.customstartpos.autoselect", "Respawn At New StartPos"},
 +            {"level.customstartpos.autoselect.desc", "After you place a StartPos, your next respawn starts from it."},
-+            {"level.customstartpos.markers", "Show Markers"},
-+            {"level.customstartpos.markers.desc", "Shows a faint StartPos icon in the level where each custom StartPos is."},
++            {"level.customstartpos.showmarkers", "Show Markers"},
++            {"level.customstartpos.showmarkers.desc", "Shows a faint StartPos icon (with the \"StartPos\" text) in the level where each custom StartPos is. Off by default."},
 +            {"level.customstartpos.save", "Remember Between Sessions"},
 +            {"level.customstartpos.save.desc", "Saves each level's custom StartPos, so they're still there after you restart the game."},
 +            {"level.customstartpos.msg.placed", "StartPos placed at {0}% ({1} in this level)"},
@@ -5359,7 +5362,7 @@ index 15e5e6f..20b754f 100644
      template<typename... Args>
 diff --git a/translations-en_US-additions.json b/translations-en_US-additions.json
 new file mode 100644
-index 0000000..4d70715
+index 0000000..16307cb
 --- /dev/null
 +++ b/translations-en_US-additions.json
 @@ -0,0 +1,182 @@
@@ -5420,8 +5423,8 @@ index 0000000..4d70715
 +    "level.customstartpos.clear.desc": "Removes every custom StartPos in this level. Press twice to confirm.",
 +    "level.customstartpos.autoselect": "Respawn At New StartPos",
 +    "level.customstartpos.autoselect.desc": "After you place a StartPos, your next respawn starts from it.",
-+    "level.customstartpos.markers": "Show Markers",
-+    "level.customstartpos.markers.desc": "Shows a faint StartPos icon in the level where each custom StartPos is.",
++    "level.customstartpos.showmarkers": "Show Markers",
++    "level.customstartpos.showmarkers.desc": "Shows a faint StartPos icon (with the \"StartPos\" text) in the level where each custom StartPos is. Off by default.",
 +    "level.customstartpos.save": "Remember Between Sessions",
 +    "level.customstartpos.save.desc": "Saves each level's custom StartPos, so they're still there after you restart the game.",
 +    "level.customstartpos.msg.placed": "StartPos placed at {0}% ({1} in this level)",
