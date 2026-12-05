@@ -1,4 +1,4 @@
-From 3485ff8ea425e8740d08b2101968001299abf86d Mon Sep 17 00:00:00 2001
+From 02967feff19c8f3f5e9bf204a2ba964554a21e5e Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
@@ -18,7 +18,7 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Labels/Labels.cpp            |   5 +
  src/hacks/Labels/SessionStats.cpp      |  86 ++++
  src/hacks/Level/AutoDeafen.cpp         | 157 +++++++
- src/hacks/Level/EndScreenInfo.cpp      | 110 +++++
+ src/hacks/Level/EndScreenInfo.cpp      | 198 +++++++++
  src/hacks/Level/HideElements.cpp       | 190 +++++++++
  src/hacks/Level/NoEffects.cpp          | 167 ++++++++
  src/hacks/Level/PracticeTools.cpp      | 164 ++++++++
@@ -29,11 +29,11 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Player/MovementMods.cpp      | 114 ++++++
  src/hacks/Player/Noclip.cpp            |  16 +
  src/hacks/Shortcuts/ExtraShortcuts.cpp | 136 +++++++
- src/modules/i18n/builtin-strings.cpp   | 170 ++++++++
+ src/modules/i18n/builtin-strings.cpp   | 172 ++++++++
  src/modules/i18n/translations.cpp      |  21 +
  src/modules/i18n/translations.hpp      |   5 +
- translations-en_US-additions.json      | 157 +++++++
- 29 files changed, 4196 insertions(+)
+ translations-en_US-additions.json      | 159 ++++++++
+ 29 files changed, 4288 insertions(+)
  create mode 100644 JADE-LITE-PARITY.md
  create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
  create mode 100644 src/hacks/Creator/ZoomBypass.cpp
@@ -61,7 +61,7 @@ Subject: [PATCH] Add Jade Lite parity features
 
 diff --git a/JADE-LITE-PARITY.md b/JADE-LITE-PARITY.md
 new file mode 100644
-index 0000000..ceb8486
+index 0000000..44fbe4e
 --- /dev/null
 +++ b/JADE-LITE-PARITY.md
 @@ -0,0 +1,202 @@
@@ -157,7 +157,7 @@ index 0000000..ceb8486
 +| No Death Effect | Existing |
 +| No Respawn Blink | No Respawn Flash (existing) |
 +| Accurate Percentage | Existing |
-+| (Mega Hack) Noclip / StartPos info on the end screen | **New** – Level › End Screen Info |
++| (Mega Hack) Noclip / StartPos info on the end screen | **New** – Level › End Screen Info (plus Level › Hide Completion Text to hide the "Good Job!" message) |
 +| Hide Attempts | **New** – Level › Hide Attempts |
 +| Hide Testmode | Always on in Eclipse's label module |
 +| Smooth Particles | Not added (unclear what it does in Jade) |
@@ -2035,10 +2035,10 @@ index 0000000..5e5567c
 +#endif
 diff --git a/src/hacks/Level/EndScreenInfo.cpp b/src/hacks/Level/EndScreenInfo.cpp
 new file mode 100644
-index 0000000..aba6ee4
+index 0000000..d3df552
 --- /dev/null
 +++ b/src/hacks/Level/EndScreenInfo.cpp
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,198 @@
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
 +#include <modules/gui/components/toggle.hpp>
@@ -2046,6 +2046,9 @@ index 0000000..aba6ee4
 +
 +#include <Geode/modify/EndLevelLayer.hpp>
 +#include <Geode/modify/PlayLayer.hpp>
++
++#include <algorithm>
++#include <unordered_set>
 +
 +namespace eclipse::hacks::Level {
 +    /// End Screen Info: when you complete a level, the end screen also shows
@@ -2055,7 +2058,9 @@ index 0000000..aba6ee4
 +        void init() override {
 +            auto tab = gui::MenuTab::find("tab.level");
 +            config::setIfEmpty("level.endscreeninfo", true);
++            config::setIfEmpty("level.hidecompletiontext", false);
 +            tab->addToggle("level.endscreeninfo")->setDescription()->handleKeybinds();
++            tab->addToggle("level.hidecompletiontext")->setDescription()->handleKeybinds();
 +        }
 +
 +        [[nodiscard]] const char* getId() const override { return "End Screen Info"; }
@@ -2089,11 +2094,88 @@ index 0000000..aba6ee4
 +        }
 +    }
 +
++    static void collectEndScreenNodes(cocos2d::CCNode* node, std::unordered_set<cocos2d::CCNode*>& out, int depth = 0) {
++        if (!node || depth > 3 || !node->getChildren()) return;
++        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++            out.insert(child);
++            collectEndScreenNodes(child, out, depth + 1);
++        }
++    }
++
++    /// Text nodes that weren't there before (the "Good Job!" / "Amazing!" message).
++    static void findNewEndScreenTexts(
++        cocos2d::CCNode* node, std::unordered_set<cocos2d::CCNode*> const& before,
++        std::vector<cocos2d::CCNode*>& out, int depth = 0
++    ) {
++        if (!node || depth > 3 || !node->getChildren()) return;
++        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++            bool isText = geode::cast::typeinfo_cast<cocos2d::CCLabelBMFont*>(child) != nullptr
++                       || geode::cast::typeinfo_cast<TextArea*>(child) != nullptr;
++            if (isText && !before.contains(child)) {
++                out.push_back(child);
++                continue; // its own letters are part of it
++            }
++            findNewEndScreenTexts(child, before, out, depth + 1);
++        }
++    }
++
 +    class $modify(EndScreenInfoELLHook, EndLevelLayer) {
-+        ADD_HOOKS_DELEGATE("level.endscreeninfo")
++        struct Fields {
++            std::vector<cocos2d::CCLabelBMFont*> m_statLines; // GD's stat labels and ours, top to bottom
++            float m_spacing = 0.f;
++        };
++
++        /// Squeezes the stat lines together (and makes them a bit smaller) so they end above `text`.
++        void fitStatsAbove(cocos2d::CCNode* text) {
++            auto& lines = m_fields->m_statLines;
++            if (lines.size() < 2 || m_fields->m_spacing <= 0.f) return;
++
++            auto* parent = lines.front()->getParent();
++            auto* textParent = text->getParent();
++            if (!parent || !textParent) return;
++
++            // top edge of the message, at full size (it may still be popping in)
++            auto size = text->getContentSize();
++            float scale = std::max(std::abs(text->getScaleY()), 1.f);
++            float localTop = text->getPositionY() + size.height * (1.f - text->getAnchorPoint().y) * scale;
++            auto top = parent->convertToNodeSpace(textParent->convertToWorldSpace({text->getPositionX(), localTop}));
++
++            auto* last = lines.back();
++            float lastHalf = last->getContentSize().height * std::abs(last->getScaleY()) * 0.5f;
++            float minY = top.y + 4.f + lastHalf;
++            if (last->getPositionY() >= minY) return; // already clear of it
++
++            float firstY = lines.front()->getPositionY();
++            float spacing = (firstY - minY) / static_cast<float>(lines.size() - 1);
++            if (spacing <= 0.f) return;
++
++            float ratio = std::clamp(spacing / m_fields->m_spacing, 0.45f, 1.f);
++            for (size_t i = 0; i < lines.size(); ++i) {
++                lines[i]->setPositionY(firstY - spacing * static_cast<float>(i));
++                lines[i]->setScale(lines[i]->getScale() * ratio);
++            }
++        }
++
++        void playEndEffect() {
++            bool hideText = config::get<"level.hidecompletiontext", bool>(false);
++            if (!hideText && m_fields->m_statLines.empty()) return EndLevelLayer::playEndEffect();
++
++            std::unordered_set<cocos2d::CCNode*> before;
++            collectEndScreenNodes(this, before);
++
++            EndLevelLayer::playEndEffect();
++
++            std::vector<cocos2d::CCNode*> texts;
++            findNewEndScreenTexts(this, before, texts);
++            for (auto* text : texts) {
++                if (hideText) text->setVisible(false);
++                else this->fitStatsAbove(text);
++            }
++        }
 +
 +        void customSetup() override {
 +            EndLevelLayer::customSetup();
++            if (!config::get<"level.endscreeninfo", bool>(true)) return;
 +
 +            auto* pl = utils::get<PlayLayer>();
 +            if (!pl || !m_mainLayer) return;
@@ -2125,6 +2207,10 @@ index 0000000..aba6ee4
 +                if (spacing < 1.f) spacing = 20.f;
 +
 +                auto* parent = lowest->getParent();
++                auto& statLines = m_fields->m_statLines;
++                for (auto* stat : stats) {
++                    if (stat->getParent() == parent) statLines.push_back(stat);
++                }
 +                for (size_t i = 0; i < lines.size(); ++i) {
 +                    auto* label = cocos2d::CCLabelBMFont::create(lines[i].c_str(), "goldFont.fnt");
 +                    label->setAnchorPoint(lowest->getAnchorPoint());
@@ -2132,7 +2218,9 @@ index 0000000..aba6ee4
 +                    label->setPosition({lowest->getPositionX(), lowest->getPositionY() - spacing * static_cast<float>(i + 1)});
 +                    label->setID(fmt::format("eclipse-end-screen-info-{}", i));
 +                    parent->addChild(label, lowest->getZOrder());
++                    statLines.push_back(label);
 +                }
++                m_fields->m_spacing = spacing;
 +                return;
 +            }
 +
@@ -4090,10 +4178,10 @@ index 0000000..09f9e7b
 +}
 diff --git a/src/modules/i18n/builtin-strings.cpp b/src/modules/i18n/builtin-strings.cpp
 new file mode 100644
-index 0000000..335d61c
+index 0000000..aa6cb94
 --- /dev/null
 +++ b/src/modules/i18n/builtin-strings.cpp
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,172 @@
 +// Built-in English strings for features added after the last translations sync.
 +// They are only used when the selected language (and its fallback) don't have the key.
 +// The same strings are in translations-en_US-additions.json, for merging into the translations repo.
@@ -4182,6 +4270,8 @@ index 0000000..335d61c
 +            {"level.shadowmode.icon.desc", "Makes your icon a black silhouette too."},
 +            {"level.endscreeninfo", "End Screen Info"},
 +            {"level.endscreeninfo.desc", "When you finish a level, the end screen also shows your noclip deaths and accuracy (if you used noclip) and the percentage you started from (if you played from a StartPos)."},
++            {"level.hidecompletiontext", "Hide Completion Text"},
++            {"level.hidecompletiontext.desc", "Hides the \"Good Job!\" / \"Amazing!\" message on the end screen."},
 +            {"level.hideattempts", "Hide Attempts"},
 +            {"level.hideattempts.desc", "Hides the \"Attempt N\" text."},
 +            {"level.hideprogressbar", "Hide Progress Bar"},
@@ -4328,10 +4418,10 @@ index 15e5e6f..20b754f 100644
      template<typename... Args>
 diff --git a/translations-en_US-additions.json b/translations-en_US-additions.json
 new file mode 100644
-index 0000000..ad08628
+index 0000000..2a85557
 --- /dev/null
 +++ b/translations-en_US-additions.json
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,159 @@
 +{
 +    "global.ignoreesc": "Ignore ESC",
 +    "global.ignoreesc.desc": "Pressing Escape while playing a level does nothing (it still works in the pause menu and on the end screen).",
@@ -4412,6 +4502,8 @@ index 0000000..ad08628
 +    "level.shadowmode.icon.desc": "Makes your icon a black silhouette too.",
 +    "level.endscreeninfo": "End Screen Info",
 +    "level.endscreeninfo.desc": "When you finish a level, the end screen also shows your noclip deaths and accuracy (if you used noclip) and the percentage you started from (if you played from a StartPos).",
++    "level.hidecompletiontext": "Hide Completion Text",
++    "level.hidecompletiontext.desc": "Hides the \"Good Job!\" / \"Amazing!\" message on the end screen.",
 +    "level.hideattempts": "Hide Attempts",
 +    "level.hideattempts.desc": "Hides the \"Attempt N\" text.",
 +    "level.hideprogressbar": "Hide Progress Bar",
