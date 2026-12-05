@@ -1,4 +1,4 @@
-From 02967feff19c8f3f5e9bf204a2ba964554a21e5e Mon Sep 17 00:00:00 2001
+From ab1d919de5c17752bf903ea1c228ee000a45c0a5 Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
@@ -18,7 +18,7 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Labels/Labels.cpp            |   5 +
  src/hacks/Labels/SessionStats.cpp      |  86 ++++
  src/hacks/Level/AutoDeafen.cpp         | 157 +++++++
- src/hacks/Level/EndScreenInfo.cpp      | 198 +++++++++
+ src/hacks/Level/EndScreenInfo.cpp      | 223 ++++++++++
  src/hacks/Level/HideElements.cpp       | 190 +++++++++
  src/hacks/Level/NoEffects.cpp          | 167 ++++++++
  src/hacks/Level/PracticeTools.cpp      | 164 ++++++++
@@ -33,7 +33,7 @@ Subject: [PATCH] Add Jade Lite parity features
  src/modules/i18n/translations.cpp      |  21 +
  src/modules/i18n/translations.hpp      |   5 +
  translations-en_US-additions.json      | 159 ++++++++
- 29 files changed, 4288 insertions(+)
+ 29 files changed, 4313 insertions(+)
  create mode 100644 JADE-LITE-PARITY.md
  create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
  create mode 100644 src/hacks/Creator/ZoomBypass.cpp
@@ -2035,10 +2035,10 @@ index 0000000..5e5567c
 +#endif
 diff --git a/src/hacks/Level/EndScreenInfo.cpp b/src/hacks/Level/EndScreenInfo.cpp
 new file mode 100644
-index 0000000..d3df552
+index 0000000..d6b84c8
 --- /dev/null
 +++ b/src/hacks/Level/EndScreenInfo.cpp
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,223 @@
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
 +#include <modules/gui/components/toggle.hpp>
@@ -2048,7 +2048,6 @@ index 0000000..d3df552
 +#include <Geode/modify/PlayLayer.hpp>
 +
 +#include <algorithm>
-+#include <unordered_set>
 +
 +namespace eclipse::hacks::Level {
 +    /// End Screen Info: when you complete a level, the end screen also shows
@@ -2094,35 +2093,44 @@ index 0000000..d3df552
 +        }
 +    }
 +
-+    static void collectEndScreenNodes(cocos2d::CCNode* node, std::unordered_set<cocos2d::CCNode*>& out, int depth = 0) {
-+        if (!node || depth > 3 || !node->getChildren()) return;
-+        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
-+            out.insert(child);
-+            collectEndScreenNodes(child, out, depth + 1);
-+        }
-+    }
-+
-+    /// Text nodes that weren't there before (the "Good Job!" / "Amazing!" message).
-+    static void findNewEndScreenTexts(
-+        cocos2d::CCNode* node, std::unordered_set<cocos2d::CCNode*> const& before,
-+        std::vector<cocos2d::CCNode*>& out, int depth = 0
++    /// GD's completion message ("Good Job!", "Amazing!", "Warp Speed!"...): any text below the "Time:" line,
++    /// near the middle of the end screen, that isn't one of the stat lines. GD may create it at any point
++    /// while the end screen is open, so this is checked every frame.
++    static void findEndScreenMessages(
++        cocos2d::CCNode* node, cocos2d::CCPoint const& anchor, float maxDistanceX,
++        std::vector<cocos2d::CCLabelBMFont*> const& statLines, std::vector<cocos2d::CCNode*>& out, int depth = 0
 +    ) {
-+        if (!node || depth > 3 || !node->getChildren()) return;
++        if (!node || depth > 5 || !node->getChildren()) return;
 +        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++            // (a CCLabelBMFont is also a CCSpriteBatchNode, so check for text first)
 +            bool isText = geode::cast::typeinfo_cast<cocos2d::CCLabelBMFont*>(child) != nullptr
 +                       || geode::cast::typeinfo_cast<TextArea*>(child) != nullptr;
-+            if (isText && !before.contains(child)) {
-+                out.push_back(child);
-+                continue; // its own letters are part of it
++            if (!isText) {
++                if (geode::cast::typeinfo_cast<cocos2d::CCMenu*>(child)) continue;            // buttons
++                if (geode::cast::typeinfo_cast<cocos2d::CCSpriteBatchNode*>(child)) continue; // particles, icons
++                findEndScreenMessages(child, anchor, maxDistanceX, statLines, out, depth + 1);
++                continue;
 +            }
-+            findNewEndScreenTexts(child, before, out, depth + 1);
++
++            bool isStatLine = false;
++            for (auto* line : statLines) {
++                if (static_cast<cocos2d::CCNode*>(line) == child) isStatLine = true;
++            }
++            if (isStatLine) continue;
++            if (!child->getParent()) continue;
++            auto world = child->getParent()->convertToWorldSpace(child->getPosition());
++            if (world.y >= anchor.y - 2.f) continue;                      // above the "Time:" line (level name etc.)
++            if (std::abs(world.x - anchor.x) > maxDistanceX) continue;   // side counters (stars, orbs...)
++            out.push_back(child);
 +        }
 +    }
 +
 +    class $modify(EndScreenInfoELLHook, EndLevelLayer) {
 +        struct Fields {
 +            std::vector<cocos2d::CCLabelBMFont*> m_statLines; // GD's stat labels and ours, top to bottom
++            cocos2d::CCLabelBMFont* m_lowestStat = nullptr;   // GD's "Time:" line
 +            float m_spacing = 0.f;
++            bool m_fitted = false;
 +        };
 +
 +        /// Squeezes the stat lines together (and makes them a bit smaller) so they end above `text`.
@@ -2156,25 +2164,42 @@ index 0000000..d3df552
 +            }
 +        }
 +
-+        void playEndEffect() {
-+            bool hideText = config::get<"level.hidecompletiontext", bool>(false);
-+            if (!hideText && m_fields->m_statLines.empty()) return EndLevelLayer::playEndEffect();
++        void updateEndScreenMessage(float) {
++            auto fields = m_fields.self();
++            bool hide = config::get<"level.hidecompletiontext", bool>(false);
++            if (!hide && (fields->m_fitted || fields->m_statLines.empty())) return;
 +
-+            std::unordered_set<cocos2d::CCNode*> before;
-+            collectEndScreenNodes(this, before);
++            auto* anchorLabel = fields->m_lowestStat;
++            if (!anchorLabel || !anchorLabel->getParent()) return;
++            auto anchor = anchorLabel->getParent()->convertToWorldSpace(anchorLabel->getPosition());
++            float maxDistanceX = utils::get<cocos2d::CCDirector>()->getWinSize().width * 0.3f;
 +
-+            EndLevelLayer::playEndEffect();
-+
-+            std::vector<cocos2d::CCNode*> texts;
-+            findNewEndScreenTexts(this, before, texts);
-+            for (auto* text : texts) {
-+                if (hideText) text->setVisible(false);
-+                else this->fitStatsAbove(text);
++            std::vector<cocos2d::CCNode*> messages;
++            findEndScreenMessages(this, anchor, maxDistanceX, fields->m_statLines, messages);
++            for (auto* message : messages) {
++                if (hide) {
++                    message->setVisible(false);
++                } else if (!fields->m_fitted && message->isVisible()) {
++                    this->fitStatsAbove(message);
++                    fields->m_fitted = true;
++                }
 +            }
 +        }
 +
 +        void customSetup() override {
 +            EndLevelLayer::customSetup();
++
++            if (m_mainLayer) {
++                std::vector<cocos2d::CCLabelBMFont*> gdStats;
++                collectStatLabels(m_mainLayer, gdStats);
++                if (!gdStats.empty()) {
++                    m_fields->m_lowestStat = *std::ranges::min_element(gdStats, {}, [](auto* label) {
++                        return label->getParent()->convertToWorldSpace(label->getPosition()).y;
++                    });
++                }
++            }
++            this->schedule(schedule_selector(EndScreenInfoELLHook::updateEndScreenMessage), 0.f);
++
 +            if (!config::get<"level.endscreeninfo", bool>(true)) return;
 +
 +            auto* pl = utils::get<PlayLayer>();
