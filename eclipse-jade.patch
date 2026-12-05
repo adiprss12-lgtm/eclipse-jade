@@ -1,38 +1,39 @@
-From 051d94ee0111aba58eaa01d4f534f78c63c9dc0a Mon Sep 17 00:00:00 2001
+From e4a54269e30597dee6d0c9fc75e472df0b1dfcd7 Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
 
 ---
- JADE-LITE-PARITY.md                    | 201 ++++++++++++++++++
+ JADE-LITE-PARITY.md                    | 202 +++++++++
  LABELS.md                              |  10 +
- src/hacks/Creator/EditorAutoBackup.cpp | 136 ++++++++++++
- src/hacks/Creator/ZoomBypass.cpp       |  58 +++++
- src/hacks/Global/CustomBackground.cpp  |  82 ++++++++
- src/hacks/Global/FrameTiming.cpp       | 184 ++++++++++++++++
- src/hacks/Global/IgnoreEscape.cpp      |  54 +++++
- src/hacks/Global/Optimize.cpp          |  85 ++++++++
- src/hacks/Global/SaveBackups.cpp       | 127 +++++++++++
- src/hacks/Global/WindowTweaks.cpp      |  92 ++++++++
- src/hacks/Labels/InputDisplay.cpp      | 135 ++++++++++++
+ src/hacks/Creator/EditorAutoBackup.cpp | 136 +++++++
+ src/hacks/Creator/ZoomBypass.cpp       |  58 +++
+ src/hacks/Global/CustomBackground.cpp  | 542 +++++++++++++++++++++++++
+ src/hacks/Global/FrameTiming.cpp       | 184 +++++++++
+ src/hacks/Global/IgnoreEscape.cpp      |  54 +++
+ src/hacks/Global/Optimize.cpp          |  85 ++++
+ src/hacks/Global/SaveBackups.cpp       | 127 ++++++
+ src/hacks/Global/WindowTweaks.cpp      |  92 +++++
+ src/hacks/Labels/InputDisplay.cpp      | 135 ++++++
  src/hacks/Labels/Labels.cpp            |   5 +
- src/hacks/Labels/SessionStats.cpp      |  86 ++++++++
- src/hacks/Level/AutoDeafen.cpp         | 157 ++++++++++++++
- src/hacks/Level/HideElements.cpp       | 190 +++++++++++++++++
- src/hacks/Level/NoEffects.cpp          | 167 +++++++++++++++
- src/hacks/Level/PracticeTools.cpp      | 164 +++++++++++++++
- src/hacks/Level/ShadowMode.cpp         | 150 +++++++++++++
- src/hacks/Level/VisualOverlays.cpp     | 281 +++++++++++++++++++++++++
- src/hacks/Player/ClickSounds.cpp       | 171 +++++++++++++++
- src/hacks/Player/InputMods.cpp         |  94 +++++++++
- src/hacks/Player/MovementMods.cpp      | 114 ++++++++++
- src/hacks/Player/Noclip.cpp            |  16 ++
- src/hacks/Shortcuts/ExtraShortcuts.cpp | 136 ++++++++++++
- src/modules/i18n/builtin-strings.cpp   | 165 +++++++++++++++
- src/modules/i18n/translations.cpp      |  21 ++
+ src/hacks/Labels/SessionStats.cpp      |  86 ++++
+ src/hacks/Level/AutoDeafen.cpp         | 157 +++++++
+ src/hacks/Level/EndScreenInfo.cpp      | 110 +++++
+ src/hacks/Level/HideElements.cpp       | 190 +++++++++
+ src/hacks/Level/NoEffects.cpp          | 167 ++++++++
+ src/hacks/Level/PracticeTools.cpp      | 164 ++++++++
+ src/hacks/Level/ShadowMode.cpp         | 388 ++++++++++++++++++
+ src/hacks/Level/VisualOverlays.cpp     | 281 +++++++++++++
+ src/hacks/Player/ClickSounds.cpp       | 171 ++++++++
+ src/hacks/Player/InputMods.cpp         |  94 +++++
+ src/hacks/Player/MovementMods.cpp      | 114 ++++++
+ src/hacks/Player/Noclip.cpp            |  16 +
+ src/hacks/Shortcuts/ExtraShortcuts.cpp | 136 +++++++
+ src/modules/i18n/builtin-strings.cpp   | 168 ++++++++
+ src/modules/i18n/translations.cpp      |  21 +
  src/modules/i18n/translations.hpp      |   5 +
- translations-en_US-additions.json      | 152 +++++++++++++
- 28 files changed, 3238 insertions(+)
+ translations-en_US-additions.json      | 155 +++++++
+ 29 files changed, 4053 insertions(+)
  create mode 100644 JADE-LITE-PARITY.md
  create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
  create mode 100644 src/hacks/Creator/ZoomBypass.cpp
@@ -45,6 +46,7 @@ Subject: [PATCH] Add Jade Lite parity features
  create mode 100644 src/hacks/Labels/InputDisplay.cpp
  create mode 100644 src/hacks/Labels/SessionStats.cpp
  create mode 100644 src/hacks/Level/AutoDeafen.cpp
+ create mode 100644 src/hacks/Level/EndScreenInfo.cpp
  create mode 100644 src/hacks/Level/HideElements.cpp
  create mode 100644 src/hacks/Level/NoEffects.cpp
  create mode 100644 src/hacks/Level/PracticeTools.cpp
@@ -59,10 +61,10 @@ Subject: [PATCH] Add Jade Lite parity features
 
 diff --git a/JADE-LITE-PARITY.md b/JADE-LITE-PARITY.md
 new file mode 100644
-index 0000000..92a6729
+index 0000000..11adfb4
 --- /dev/null
 +++ b/JADE-LITE-PARITY.md
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,202 @@
 +# Jade Lite → Eclipse feature parity
 +
 +Every feature in the Jade Lite menu, mapped to Eclipse. **New** = added in this change. Jade's own menu settings (Search, Interface Scale, Transparent Menu, Animations, Presets, Theme, Rules, Info, More) are left out because Eclipse has its own menu/interface tab.
@@ -105,7 +107,7 @@ index 0000000..92a6729
 +| Lock Delta | **New** – Global › Lock Delta (counts as cheat) |
 +| Main Menu Gameplay | Menu Gameplay (existing) |
 +| Transparent Backgrounds | Transparent Lists (existing) |
-+| Custom Background | **New** – Global › Custom Background |
++| Custom Background | **New** – Global › Custom Background (image or animated GIF, fills every menu) |
 +| Free Window Resize | **New** – Global › Free Window Resize (Windows) |
 +| Compact Lists | Compact Editor Levels / Compact Profile Comments (existing) |
 +| Audio Load To Memory | Not added (needs an FMOD-level hook) |
@@ -155,6 +157,7 @@ index 0000000..92a6729
 +| No Death Effect | Existing |
 +| No Respawn Blink | No Respawn Flash (existing) |
 +| Accurate Percentage | Existing |
++| (Mega Hack) Noclip / StartPos info on the end screen | **New** – Level › End Screen Info |
 +| Hide Attempts | **New** – Level › Hide Attempts |
 +| Hide Testmode | Always on in Eclipse's label module |
 +| Smooth Particles | Not added (unclear what it does in Jade) |
@@ -500,10 +503,10 @@ index 0000000..1292bc3
 +}
 diff --git a/src/hacks/Global/CustomBackground.cpp b/src/hacks/Global/CustomBackground.cpp
 new file mode 100644
-index 0000000..64e17c0
+index 0000000..3edc445
 --- /dev/null
 +++ b/src/hacks/Global/CustomBackground.cpp
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,542 @@
 +#include <asp/fs/fs.hpp>
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
@@ -512,17 +515,492 @@ index 0000000..64e17c0
 +#include <modules/gui/components/toggle.hpp>
 +#include <modules/hack/hack.hpp>
 +
-+#include <Geode/modify/CCSprite.hpp>
++#include <cctype>
++#include <cstring>
 +
 +namespace eclipse::hacks::Global {
-+    /// Custom Background: replaces the blue gradient menu background with an image of your choice.
++    /// Custom Background: draws your own image or animated GIF behind every menu, stretched to fill
++    /// the whole screen. GD's own menu backgrounds (the gradient and the main menu's animated scene)
++    /// are hidden while it is active.
++
++    namespace custombg {
++        /* ---------- minimal GIF decoder (GIF87a / GIF89a, all disposal modes, interlacing) ---------- */
++
++        struct GifImage {
++            int width = 0;
++            int height = 0;
++            std::vector<std::vector<uint8_t>> frames; // RGBA8888, top row first
++            std::vector<float> delays;                // seconds
++        };
++
++        static bool decodeLzw(uint8_t const* data, size_t size, int minCodeSize, std::vector<uint8_t>& out, size_t expected) {
++            if (minCodeSize < 2 || minCodeSize > 8) return false;
++
++            int const clearCode = 1 << minCodeSize;
++            int const endCode = clearCode + 1;
++            int codeSize = minCodeSize + 1;
++            int nextCode = endCode + 1;
++
++            std::array<uint16_t, 4096> prefix{};
++            std::array<uint8_t, 4096> suffix{};
++            std::array<uint8_t, 4097> stack{};
++            for (int i = 0; i < clearCode; ++i) {
++                prefix[i] = 0xFFFF;
++                suffix[i] = static_cast<uint8_t>(i);
++            }
++
++            int prevCode = -1;
++            uint8_t firstChar = 0;
++            uint32_t bitBuffer = 0;
++            int bitCount = 0;
++            size_t pos = 0;
++
++            out.clear();
++            out.reserve(expected);
++
++            while (out.size() < expected) {
++                while (bitCount < codeSize) {
++                    if (pos >= size) return !out.empty();
++                    bitBuffer |= static_cast<uint32_t>(data[pos++]) << bitCount;
++                    bitCount += 8;
++                }
++                int code = static_cast<int>(bitBuffer & ((1u << codeSize) - 1));
++                bitBuffer >>= codeSize;
++                bitCount -= codeSize;
++
++                if (code == clearCode) {
++                    codeSize = minCodeSize + 1;
++                    nextCode = endCode + 1;
++                    prevCode = -1;
++                    continue;
++                }
++                if (code == endCode) break;
++
++                if (prevCode == -1) {
++                    if (code >= clearCode) return false;
++                    out.push_back(static_cast<uint8_t>(code));
++                    prevCode = code;
++                    firstChar = static_cast<uint8_t>(code);
++                    continue;
++                }
++
++                int const inCode = code;
++                size_t sp = 0;
++                if (code >= nextCode) {
++                    // KwKwK: the code being defined right now
++                    if (code > nextCode) return false;
++                    stack[sp++] = firstChar;
++                    code = prevCode;
++                }
++                while (code >= clearCode) {
++                    if (sp >= stack.size() - 1 || code >= 4096) return false;
++                    stack[sp++] = suffix[code];
++                    code = prefix[code];
++                }
++                firstChar = static_cast<uint8_t>(code);
++                stack[sp++] = firstChar;
++
++                if (nextCode < 4096) {
++                    prefix[nextCode] = static_cast<uint16_t>(prevCode);
++                    suffix[nextCode] = firstChar;
++                    ++nextCode;
++                    if (nextCode == (1 << codeSize) && codeSize < 12) ++codeSize;
++                }
++
++                while (sp > 0) out.push_back(stack[--sp]);
++                prevCode = inCode;
++            }
++
++            if (out.size() > expected) out.resize(expected);
++            return true;
++        }
++
++        static std::vector<int> interlacedRows(int height) {
++            std::vector<int> rows;
++            rows.reserve(height);
++            for (int y = 0; y < height; y += 8) rows.push_back(y);
++            for (int y = 4; y < height; y += 8) rows.push_back(y);
++            for (int y = 2; y < height; y += 4) rows.push_back(y);
++            for (int y = 1; y < height; y += 2) rows.push_back(y);
++            return rows;
++        }
++
++        static bool decodeGif(std::vector<uint8_t> const& data, GifImage& gif) {
++            constexpr size_t MAX_TOTAL_BYTES = 256ull * 1024 * 1024; // keep memory use sane for huge GIFs
++            constexpr size_t MAX_FRAMES = 1000;
++
++            size_t pos = 0;
++            auto has = [&](size_t n) { return pos + n <= data.size(); };
++            auto u8 = [&]() -> uint8_t { return data[pos++]; };
++            auto u16 = [&]() -> int {
++                int v = data[pos] | (data[pos + 1] << 8);
++                pos += 2;
++                return v;
++            };
++            auto skipSubBlocks = [&]() {
++                while (has(1)) {
++                    uint8_t len = u8();
++                    if (len == 0) return;
++                    if (!has(len)) {
++                        pos = data.size();
++                        return;
++                    }
++                    pos += len;
++                }
++            };
++
++            if (!has(13)) return false;
++            if (std::memcmp(data.data(), "GIF87a", 6) != 0 && std::memcmp(data.data(), "GIF89a", 6) != 0) return false;
++            pos = 6;
++
++            gif.width = u16();
++            gif.height = u16();
++            uint8_t screenFlags = u8();
++            pos += 2; // background color index, pixel aspect ratio
++            if (gif.width <= 0 || gif.height <= 0 || gif.width > 4096 || gif.height > 4096) return false;
++
++            std::vector<uint8_t> globalPalette;
++            if (screenFlags & 0x80) {
++                size_t size = 3u * (1u << ((screenFlags & 0x07) + 1));
++                if (!has(size)) return false;
++                globalPalette.assign(data.begin() + pos, data.begin() + pos + size);
++                pos += size;
++            }
++
++            size_t const canvasBytes = static_cast<size_t>(gif.width) * gif.height * 4;
++            std::vector<uint8_t> canvas(canvasBytes, 0);
++            std::vector<uint8_t> previous;
++            std::vector<uint8_t> localPalette;
++            std::vector<uint8_t> lzwData;
++            std::vector<uint8_t> indices;
++
++            int disposal = 0;
++            bool transparent = false;
++            int transparentIndex = 0;
++            int delayCs = 0;
++
++            while (has(1)) {
++                uint8_t block = u8();
++                if (block == 0x3B) break; // trailer
++
++                if (block == 0x21) { // extension
++                    if (!has(1)) break;
++                    uint8_t label = u8();
++                    if (label == 0xF9 && has(1)) { // graphic control extension
++                        uint8_t blockSize = u8();
++                        if (blockSize >= 4 && has(blockSize)) {
++                            uint8_t flags = data[pos];
++                            disposal = (flags >> 2) & 0x07;
++                            transparent = (flags & 0x01) != 0;
++                            delayCs = data[pos + 1] | (data[pos + 2] << 8);
++                            transparentIndex = data[pos + 3];
++                            pos += blockSize;
++                        } else {
++                            pos = std::min(pos + blockSize, data.size());
++                        }
++                    }
++                    skipSubBlocks();
++                    continue;
++                }
++
++                if (block != 0x2C) break; // unknown block: stop here, keep what we have
++
++                // image descriptor
++                if (!has(9)) break;
++                int left = u16(), top = u16(), width = u16(), height = u16();
++                uint8_t imageFlags = u8();
++
++                std::vector<uint8_t> const* palette = &globalPalette;
++                if (imageFlags & 0x80) {
++                    size_t size = 3u * (1u << ((imageFlags & 0x07) + 1));
++                    if (!has(size)) break;
++                    localPalette.assign(data.begin() + pos, data.begin() + pos + size);
++                    pos += size;
++                    palette = &localPalette;
++                }
++                bool interlaced = (imageFlags & 0x40) != 0;
++
++                if (!has(1)) break;
++                int minCodeSize = u8();
++
++                lzwData.clear();
++                while (has(1)) {
++                    uint8_t len = u8();
++                    if (len == 0) break;
++                    if (!has(len)) {
++                        pos = data.size();
++                        break;
++                    }
++                    lzwData.insert(lzwData.end(), data.begin() + pos, data.begin() + pos + len);
++                    pos += len;
++                }
++
++                size_t const pixelCount = static_cast<size_t>(width) * height;
++                if (pixelCount == 0 || palette->empty() ||
++                    !decodeLzw(lzwData.data(), lzwData.size(), minCodeSize, indices, pixelCount)) {
++                    disposal = 0;
++                    transparent = false;
++                    delayCs = 0;
++                    continue;
++                }
++
++                if (disposal == 3) previous = canvas;
++
++                std::vector<int> rowOrder;
++                if (interlaced) rowOrder = interlacedRows(height);
++
++                for (int row = 0; row < height; ++row) {
++                    int y = top + (interlaced ? rowOrder[row] : row);
++                    if (y < 0 || y >= gif.height) continue;
++                    for (int x = 0; x < width; ++x) {
++                        size_t i = static_cast<size_t>(row) * width + x;
++                        if (i >= indices.size()) break;
++                        int index = indices[i];
++                        if (transparent && index == transparentIndex) continue;
++                        if (static_cast<size_t>(index) * 3 + 2 >= palette->size()) continue;
++                        int cx = left + x;
++                        if (cx < 0 || cx >= gif.width) continue;
++                        uint8_t* px = &canvas[(static_cast<size_t>(y) * gif.width + cx) * 4];
++                        px[0] = (*palette)[index * 3];
++                        px[1] = (*palette)[index * 3 + 1];
++                        px[2] = (*palette)[index * 3 + 2];
++                        px[3] = 255;
++                    }
++                }
++
++                gif.frames.push_back(canvas);
++                // browsers treat 0-1 centiseconds as "as fast as possible" and show it at 10 fps
++                gif.delays.push_back(delayCs <= 1 ? 0.1f : static_cast<float>(delayCs) / 100.f);
++
++                if (gif.frames.size() >= MAX_FRAMES || gif.frames.size() * canvasBytes >= MAX_TOTAL_BYTES)
++                    break;
++
++                // dispose of the frame before drawing the next one
++                if (disposal == 2) {
++                    for (int y = std::max(top, 0); y < std::min(top + height, gif.height); ++y) {
++                        for (int x = std::max(left, 0); x < std::min(left + width, gif.width); ++x) {
++                            std::memset(&canvas[(static_cast<size_t>(y) * gif.width + x) * 4], 0, 4);
++                        }
++                    }
++                } else if (disposal == 3 && !previous.empty()) {
++                    canvas = previous;
++                }
++
++                disposal = 0;
++                transparent = false;
++                delayCs = 0;
++            }
++
++            return !gif.frames.empty();
++        }
++
++        /* ---------- loaded background (shared by every menu) ---------- */
++
++        struct LoadedBackground {
++            std::string path;
++            std::vector<cocos2d::CCTexture2D*> frames; // retained
++            std::vector<float> delays;
++            bool valid = false;
++        };
++
++        static LoadedBackground s_loaded;
++
++        static void releaseLoaded() {
++            for (auto* texture : s_loaded.frames) texture->release();
++            s_loaded = LoadedBackground{};
++        }
++
++        static bool isGifPath(std::string const& path) {
++            if (path.size() < 4) return false;
++            auto ext = path.substr(path.size() - 4);
++            std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return std::tolower(c); });
++            return ext == ".gif";
++        }
++
++        /// Loads (or reuses) the background at `path`. Returns whether it is usable.
++        static bool loadBackground(std::string const& path) {
++            if (s_loaded.path == path) return s_loaded.valid;
++
++            releaseLoaded();
++            s_loaded.path = path;
++            if (path.empty() || !asp::fs::Path(path).exists()) return false;
++
++            if (isGifPath(path)) {
++                auto bytes = geode::utils::file::readBinary(asp::fs::Path(path));
++                if (!bytes) return false;
++
++                GifImage gif;
++                if (!decodeGif(bytes.unwrap(), gif)) {
++                    geode::log::warn("Custom Background: couldn't decode GIF {}", path);
++                    return false;
++                }
++
++                for (size_t i = 0; i < gif.frames.size(); ++i) {
++                    auto* texture = new cocos2d::CCTexture2D();
++                    bool ok = texture->initWithData(
++                        gif.frames[i].data(), cocos2d::kCCTexture2DPixelFormat_RGBA8888,
++                        static_cast<unsigned int>(gif.width), static_cast<unsigned int>(gif.height),
++                        cocos2d::CCSize(static_cast<float>(gif.width), static_cast<float>(gif.height))
++                    );
++                    if (!ok) {
++                        texture->release();
++                        continue;
++                    }
++                    s_loaded.frames.push_back(texture); // keeps the reference from `new`
++                    s_loaded.delays.push_back(gif.delays[i]);
++                }
++            } else {
++                // PNG / JPG: let cocos load it (and cache the texture)
++                auto* sprite = cocos2d::CCSprite::create(path.c_str());
++                if (sprite && sprite->getTexture()) {
++                    auto* texture = sprite->getTexture();
++                    texture->retain();
++                    s_loaded.frames.push_back(texture);
++                    s_loaded.delays.push_back(0.1f);
++                }
++            }
++
++            s_loaded.valid = !s_loaded.frames.empty();
++            return s_loaded.valid;
++        }
++
++        /* ---------- the background node ---------- */
++
++        class BackgroundNode : public cocos2d::CCSprite {
++        public:
++            static BackgroundNode* create() {
++                if (!s_loaded.valid) return nullptr;
++                auto* ret = new BackgroundNode();
++                if (ret->initWithTexture(s_loaded.frames.front())) {
++                    ret->autorelease();
++                    ret->m_path = s_loaded.path;
++                    ret->scheduleUpdate();
++                    return ret;
++                }
++                delete ret;
++                return nullptr;
++            }
++
++            void update(float dt) override {
++                if (s_loaded.path != m_path || s_loaded.frames.size() < 2) return;
++                m_elapsed += dt;
++                size_t const count = s_loaded.frames.size();
++                float delay = std::max(s_loaded.delays[m_frame], 0.02f);
++                bool changed = false;
++                while (m_elapsed >= delay) {
++                    m_elapsed -= delay;
++                    m_frame = (m_frame + 1) % count;
++                    delay = std::max(s_loaded.delays[m_frame], 0.02f);
++                    changed = true;
++                }
++                if (changed) this->setTexture(s_loaded.frames[m_frame]);
++            }
++
++            /// Stretch to cover the whole screen, whatever the image's aspect ratio.
++            void fitToScreen() {
++                auto winSize = utils::get<cocos2d::CCDirector>()->getWinSize();
++                auto size = this->getContentSize();
++                if (size.width <= 0.f || size.height <= 0.f) return;
++                this->setAnchorPoint({0.f, 0.f});
++                this->setPosition({0.f, 0.f});
++                this->setScaleX(winSize.width / size.width);
++                this->setScaleY(winSize.height / size.height);
++            }
++
++            std::string const& path() const { return m_path; }
++
++        private:
++            std::string m_path;
++            size_t m_frame = 0;
++            float m_elapsed = 0.f;
++        };
++
++        /* ---------- applying it to menu scenes ---------- */
++
++        struct TransitionAccess : cocos2d::CCTransitionScene {
++            static cocos2d::CCScene* inScene(cocos2d::CCTransitionScene* t) {
++                return static_cast<TransitionAccess*>(t)->m_pInScene;
++            }
++            static cocos2d::CCScene* outScene(cocos2d::CCTransitionScene* t) {
++                return static_cast<TransitionAccess*>(t)->m_pOutScene;
++            }
++        };
++
++        static cocos2d::CCTexture2D* gradientTexture() {
++            static cocos2d::CCTexture2D* s_texture = nullptr;
++            if (!s_texture) {
++                if (auto* sprite = cocos2d::CCSprite::create("GJ_gradientBG.png")) {
++                    s_texture = sprite->getTexture();
++                    if (s_texture) s_texture->retain(); // keep the pointer unique for comparisons
++                }
++            }
++            return s_texture;
++        }
++
++        /// Hides/shows GD's own menu backgrounds: the blue gradient sprite and the main menu's MenuGameLayer.
++        static void setGameBackgroundsHidden(cocos2d::CCNode* node, bool hide, cocos2d::CCTexture2D* gradient, int depth = 0) {
++            if (!node || depth > 3 || !node->getChildren()) return;
++            for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++                if (geode::cast::typeinfo_cast<BackgroundNode*>(child)) continue;
++                if (geode::cast::typeinfo_cast<MenuGameLayer*>(child)) {
++                    child->setVisible(!hide);
++                    continue;
++                }
++                if (auto* sprite = geode::cast::typeinfo_cast<cocos2d::CCSprite*>(child)) {
++                    if (gradient && sprite->getTexture() == gradient) {
++                        sprite->setVisible(!hide);
++                        continue;
++                    }
++                }
++                if (geode::cast::typeinfo_cast<cocos2d::CCSpriteBatchNode*>(child)) continue;
++                if (child->getChildrenCount() > 300) continue;
++                setGameBackgroundsHidden(child, hide, gradient, depth + 1);
++            }
++        }
++
++        static void applyToScene(cocos2d::CCScene* scene, bool ready) {
++            if (!scene || !scene->getChildren()) return;
++
++            // never touch gameplay or the editor
++            bool gameplay = false;
++            for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(scene->getChildren())) {
++                if (geode::cast::typeinfo_cast<GJBaseGameLayer*>(child)) {
++                    gameplay = true;
++                    break;
++                }
++            }
++
++            auto* existing = geode::cast::typeinfo_cast<BackgroundNode*>(scene->getChildByID("custom-background"_spr));
++            bool show = ready && !gameplay;
++
++            if (!show && !existing) return; // nothing to do (and nothing to undo)
++
++            if (existing && (!show || existing->path() != s_loaded.path)) {
++                existing->removeFromParent();
++                existing = nullptr;
++            }
++
++            if (show && !existing) {
++                existing = BackgroundNode::create();
++                if (existing) {
++                    existing->setID("custom-background"_spr);
++                    scene->addChild(existing, -100000);
++                }
++            }
++
++            if (existing) existing->fitToScreen();
++            setGameBackgroundsHidden(scene, existing != nullptr, gradientTexture());
++        }
++    }
++
 +    class $hack(CustomBackground) {
 +        static void pickImage() {
 +            geode::utils::file::FilePickOptions::Filter filter;
-+            filter.description = "Images (*.png, *.jpg)";
++            filter.description = "Images and GIFs (*.png, *.jpg, *.gif)";
 +            filter.files.insert("*.png");
 +            filter.files.insert("*.jpg");
 +            filter.files.insert("*.jpeg");
++            filter.files.insert("*.gif");
 +
 +            geode::async::spawn(
 +                geode::utils::file::pick(
@@ -550,41 +1028,26 @@ index 0000000..64e17c0
 +               });
 +        }
 +
++        void update() override {
++            auto* scene = utils::get<cocos2d::CCDirector>()->getRunningScene();
++            if (!scene) return;
++
++            bool ready = false;
++            if (config::get<"global.custombg", bool>(false))
++                ready = custombg::loadBackground(config::get<"global.custombg.path", std::string>(""));
++
++            if (auto* transition = geode::cast::typeinfo_cast<cocos2d::CCTransitionScene*>(scene)) {
++                custombg::applyToScene(custombg::TransitionAccess::inScene(transition), ready);
++                custombg::applyToScene(custombg::TransitionAccess::outScene(transition), ready);
++            } else {
++                custombg::applyToScene(scene, ready);
++            }
++        }
++
 +        [[nodiscard]] const char* getId() const override { return "Custom Background"; }
 +    };
 +
 +    REGISTER_HACK(CustomBackground)
-+
-+    /// A sprite that ignores color tinting, since menus tint the gradient background blue.
-+    class UntintedBackgroundSprite : public cocos2d::CCSprite {
-+    public:
-+        static UntintedBackgroundSprite* create(char const* path) {
-+            auto ret = new UntintedBackgroundSprite();
-+            if (ret->initWithFile(path)) {
-+                ret->autorelease();
-+                return ret;
-+            }
-+            delete ret;
-+            return nullptr;
-+        }
-+
-+        void setColor(cocos2d::ccColor3B const&) override {}
-+    };
-+
-+    class $modify(CustomBackgroundSpriteHook, cocos2d::CCSprite) {
-+        ADD_HOOKS_DELEGATE("global.custombg")
-+
-+        static cocos2d::CCSprite* create(char const* name) {
-+            if (name && std::string_view(name) == "GJ_gradientBG.png") {
-+                auto path = config::get<std::string>("global.custombg.path", "");
-+                if (!path.empty() && asp::fs::Path(path).exists()) {
-+                    if (auto* sprite = UntintedBackgroundSprite::create(path.c_str()))
-+                        return sprite;
-+                }
-+            }
-+            return CCSprite::create(name);
-+        }
-+    };
 +}
 diff --git a/src/hacks/Global/FrameTiming.cpp b/src/hacks/Global/FrameTiming.cpp
 new file mode 100644
@@ -1570,6 +2033,122 @@ index 0000000..5e5567c
 +    };
 +}
 +#endif
+diff --git a/src/hacks/Level/EndScreenInfo.cpp b/src/hacks/Level/EndScreenInfo.cpp
+new file mode 100644
+index 0000000..aba6ee4
+--- /dev/null
++++ b/src/hacks/Level/EndScreenInfo.cpp
+@@ -0,0 +1,110 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++
++#include <Geode/modify/EndLevelLayer.hpp>
++#include <Geode/modify/PlayLayer.hpp>
++
++namespace eclipse::hacks::Level {
++    /// End Screen Info: when you complete a level, the end screen also shows
++    /// - your noclip deaths and noclip accuracy, if noclip was on (or you died with it)
++    /// - the percentage you started from, if you played from a StartPos.
++    class $hack(EndScreenInfo) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            config::setIfEmpty("level.endscreeninfo", true);
++            tab->addToggle("level.endscreeninfo")->setDescription()->handleKeybinds();
++        }
++
++        [[nodiscard]] const char* getId() const override { return "End Screen Info"; }
++    };
++
++    REGISTER_HACK(EndScreenInfo)
++
++    static double s_endInfoStartPercent = 0.0;
++
++    class $modify(EndScreenInfoPLHook, PlayLayer) {
++        void resetLevel() {
++            PlayLayer::resetLevel();
++            // where this attempt starts (StartPos or beginning)
++            s_endInfoStartPercent = utils::getActualProgress(this);
++        }
++    };
++
++    /// GD's "Attempts: / Jumps: / Time:" labels, so our lines can continue that list.
++    static void collectStatLabels(cocos2d::CCNode* node, std::vector<cocos2d::CCLabelBMFont*>& out, int depth = 0) {
++        if (!node || depth > 2 || !node->getChildren()) return;
++        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++            if (auto* label = geode::cast::typeinfo_cast<cocos2d::CCLabelBMFont*>(child)) {
++                auto* text = label->getString();
++                if (!text) continue;
++                std::string_view str(text);
++                if (str.starts_with("Attempts") || str.starts_with("Jumps") || str.starts_with("Time"))
++                    out.push_back(label);
++                continue;
++            }
++            collectStatLabels(child, out, depth + 1);
++        }
++    }
++
++    class $modify(EndScreenInfoELLHook, EndLevelLayer) {
++        ADD_HOOKS_DELEGATE("level.endscreeninfo")
++
++        void customSetup() override {
++            EndLevelLayer::customSetup();
++
++            auto* pl = utils::get<PlayLayer>();
++            if (!pl || !m_mainLayer) return;
++
++            std::vector<std::string> lines;
++
++            int deaths = config::getTemp<int>("noclipDeaths", 0);
++            if (config::get<"player.noclip", bool>(false) || deaths > 0) {
++                lines.push_back(fmt::format("Noclip Deaths: {}", deaths));
++                lines.push_back(fmt::format("Noclip Accuracy: {:.2f}%", config::getTemp<double>("noclipAccuracy", 100.0)));
++            }
++
++            bool fromStartPos = pl->m_startPosObject != nullptr && !pl->m_isPracticeMode && !pl->m_isPlatformer;
++            if (fromStartPos)
++                lines.push_back(fmt::format("Started From: {:.2f}%", s_endInfoStartPercent));
++
++            if (lines.empty()) return;
++
++            std::vector<cocos2d::CCLabelBMFont*> stats;
++            collectStatLabels(m_mainLayer, stats);
++
++            if (!stats.empty()) {
++                // continue below the lowest stat label, with the same spacing, alignment and font
++                std::ranges::sort(stats, [](auto* a, auto* b) { return a->getPositionY() > b->getPositionY(); });
++                auto* lowest = stats.back();
++                float spacing = stats.size() >= 2
++                    ? std::abs(stats[stats.size() - 2]->getPositionY() - lowest->getPositionY())
++                    : 20.f * lowest->getScale() * 1.6f;
++                if (spacing < 1.f) spacing = 20.f;
++
++                auto* parent = lowest->getParent();
++                for (size_t i = 0; i < lines.size(); ++i) {
++                    auto* label = cocos2d::CCLabelBMFont::create(lines[i].c_str(), "goldFont.fnt");
++                    label->setAnchorPoint(lowest->getAnchorPoint());
++                    label->setScale(lowest->getScale() * 0.85f);
++                    label->setPosition({lowest->getPositionX(), lowest->getPositionY() - spacing * static_cast<float>(i + 1)});
++                    label->setID(fmt::format("eclipse-end-screen-info-{}", i));
++                    parent->addChild(label, lowest->getZOrder());
++                }
++                return;
++            }
++
++            // fallback: top-left corner of the end screen
++            auto winSize = utils::get<cocos2d::CCDirector>()->getWinSize();
++            for (size_t i = 0; i < lines.size(); ++i) {
++                auto* label = cocos2d::CCLabelBMFont::create(lines[i].c_str(), "goldFont.fnt");
++                label->setAnchorPoint({0.f, 1.f});
++                label->setScale(0.5f);
++                label->setPosition({10.f, winSize.height - 10.f - 16.f * static_cast<float>(i)});
++                label->setID(fmt::format("eclipse-end-screen-info-{}", i));
++                m_mainLayer->addChild(label, 100);
++            }
++        }
++    };
++}
 diff --git a/src/hacks/Level/HideElements.cpp b/src/hacks/Level/HideElements.cpp
 new file mode 100644
 index 0000000..59ecfde
@@ -2111,26 +2690,138 @@ index 0000000..5b78657
 +}
 diff --git a/src/hacks/Level/ShadowMode.cpp b/src/hacks/Level/ShadowMode.cpp
 new file mode 100644
-index 0000000..123ea8f
+index 0000000..4e9eeae
 --- /dev/null
 +++ b/src/hacks/Level/ShadowMode.cpp
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,388 @@
 +#include <modules/config/config.hpp>
++#include <modules/gui/color.hpp>
 +#include <modules/gui/gui.hpp>
++#include <modules/gui/components/color.hpp>
 +#include <modules/gui/components/toggle.hpp>
 +#include <modules/hack/hack.hpp>
 +
 +#include <Geode/modify/GJBaseGameLayer.hpp>
 +#include <Geode/modify/PlayLayer.hpp>
 +
++#include <cfloat>
 +#include <unordered_map>
 +
 +namespace eclipse::hacks::Level {
-+    /// Shadow Mode: every block, spike and decoration is drawn as a solid black silhouette,
-+    /// while the background, ground, ground line and middleground keep their colors.
-+    /// Option "Black Icon": the player icon becomes a black silhouette too.
++    /// Shadow Mode:
++    /// - the background, ground and middleground become one flat color (gray by default)
++    /// - every block, spike, slope and decoration becomes a fully solid black silhouette
++    /// - things with their own built-in colors (orbs, coins, pads, portals) keep their normal look
++    /// - option "Black Icon": the player icon becomes a black silhouette too
++    ///
++    /// How: all level color channels except the scenery ones are forced to black, and the level's
++    /// sprite batches are drawn with a shader that fills every black-tinted pixel completely
++    /// (ignoring the see-through parts and fades in the textures) while drawing everything else normally.
 +
-+    /// Original colors of the icon sprites we darkened, so they can be restored.
++    constexpr char const* SHADOW_VERTEX_SHADER = R"(
++attribute vec4 a_position;
++attribute vec2 a_texCoord;
++attribute vec4 a_color;
++
++#ifdef GL_ES
++varying lowp vec4 v_fragmentColor;
++varying mediump vec2 v_texCoord;
++#else
++varying vec4 v_fragmentColor;
++varying vec2 v_texCoord;
++#endif
++
++void main() {
++    gl_Position = CC_MVPMatrix * a_position;
++    v_fragmentColor = a_color;
++    v_texCoord = a_texCoord;
++}
++)";
++
++    constexpr char const* SHADOW_FRAGMENT_SHADER = R"(
++#ifdef GL_ES
++precision lowp float;
++#endif
++
++varying vec4 v_fragmentColor;
++varying vec2 v_texCoord;
++uniform sampler2D CC_Texture0;
++
++void main() {
++    vec4 texel = texture2D(CC_Texture0, v_texCoord);
++    vec4 color = v_fragmentColor * texel;
++    float tint = max(max(v_fragmentColor.r, v_fragmentColor.g), v_fragmentColor.b);
++    if (tint < 0.02) {
++        // black-tinted object: solid black wherever the sprite has any coverage
++        if (color.a < 0.08) discard;
++        gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
++    } else {
++        gl_FragColor = color;
++    }
++}
++)";
++
++    static cocos2d::CCGLProgram* shadowProgram() {
++        static cocos2d::CCGLProgram* s_program = nullptr;
++        static bool s_failed = false;
++        if (s_program || s_failed) return s_program;
++
++        auto* program = new cocos2d::CCGLProgram();
++        bool ok = program->initWithVertexShaderByteArray(SHADOW_VERTEX_SHADER, SHADOW_FRAGMENT_SHADER);
++        if (ok) {
++            program->addAttribute(kCCAttributeNamePosition, cocos2d::kCCVertexAttrib_Position);
++            program->addAttribute(kCCAttributeNameColor, cocos2d::kCCVertexAttrib_Color);
++            program->addAttribute(kCCAttributeNameTexCoord, cocos2d::kCCVertexAttrib_TexCoords);
++            ok = program->link();
++        }
++        if (!ok) {
++            geode::log::error("Shadow Mode: failed to build the silhouette shader");
++            program->release();
++            s_failed = true;
++            return nullptr;
++        }
++        program->updateUniforms();
++        s_program = program; // kept alive for the rest of the session
++        return s_program;
++    }
++
++    /* ---------- batch shader management ---------- */
++
++    struct ShadowBatch {
++        geode::WeakRef<cocos2d::CCSpriteBatchNode> batch;
++        cocos2d::CCGLProgram* original = nullptr; // retained
++    };
++
++    static std::vector<ShadowBatch> s_shadowBatches;
++
++    static void restoreShadowBatches() {
++        for (auto& entry : s_shadowBatches) {
++            if (auto batch = entry.batch.lock()) {
++                if (entry.original) batch->setShaderProgram(entry.original);
++            }
++            if (entry.original) entry.original->release();
++        }
++        s_shadowBatches.clear();
++    }
++
++    static void applyShadowShader(cocos2d::CCNode* node, cocos2d::CCGLProgram* program, int depth = 0) {
++        if (!node || depth > 3 || !node->getChildren()) return;
++        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++            if (auto* batch = geode::cast::typeinfo_cast<cocos2d::CCSpriteBatchNode*>(child)) {
++                auto* current = batch->getShaderProgram();
++                if (current != program) {
++                    if (current) current->retain();
++                    s_shadowBatches.push_back({geode::WeakRef<cocos2d::CCSpriteBatchNode>(batch), current});
++                    batch->setShaderProgram(program);
++                }
++                continue; // never walk into the thousands of object sprites
++            }
++            applyShadowShader(child, program, depth + 1);
++        }
++    }
++
++    /* ---------- black icon ---------- */
++
 +    struct ShadowSavedColor {
 +        geode::WeakRef<cocos2d::CCSprite> sprite;
 +        cocos2d::ccColor3B color;
@@ -2153,7 +2844,6 @@ index 0000000..123ea8f
 +        auto current = sprite->getColor();
 +        if (current.r == 0 && current.g == 0 && current.b == 0) return;
 +
-+        // remember the original color the first time we touch this sprite
 +        auto it = s_shadowSavedIndex.find(sprite);
 +        bool known = it != s_shadowSavedIndex.end() && s_shadowSaved[it->second].sprite.lock().data() == sprite;
 +        if (!known) {
@@ -2173,18 +2863,46 @@ index 0000000..123ea8f
 +        }
 +    }
 +
++    /* ---------- solid fill behind blocks ---------- */
++
++    /// Block textures often have see-through middles; Shadow Mode fills every visible block's shape with
++    /// solid black behind the level objects. Never culled by CCDrawNode's draw area.
++    class ShadowFillNode : public cocos2d::CCDrawNode {
++    public:
++        static ShadowFillNode* create() {
++            auto* ret = new ShadowFillNode();
++            if (ret->init()) {
++                ret->autorelease();
++                ret->m_bUseArea = false;
++                return ret;
++            }
++            delete ret;
++            return nullptr;
++        }
++    };
++
++    static void updateShadowFill(PlayLayer* pl, bool enabled);
++
++    static void disableShadowMode() {
++        restoreShadowBatches();
++        restoreShadowIcons();
++        if (auto* pl = utils::get<PlayLayer>()) updateShadowFill(pl, false);
++    }
++
 +    class $hack(ShadowMode) {
 +        void init() override {
 +            auto tab = gui::MenuTab::find("tab.level");
 +            config::setIfEmpty("level.shadowmode.icon", false);
++            config::setIfEmpty("level.shadowmode.bgcolor", gui::Color(0.44f, 0.44f, 0.44f, 1.f));
 +
 +            tab->addToggle("level.shadowmode")
 +               ->setDescription()
 +               ->handleKeybinds()
 +               ->callback([](bool enabled) {
-+                   if (!enabled) restoreShadowIcons();
++                   if (!enabled) disableShadowMode();
 +               })
 +               ->addOptions([](auto options) {
++                   options->addColorComponent("level.shadowmode.bgcolor");
 +                   options->addToggle("level.shadowmode.icon")
 +                          ->setDescription()
 +                          ->callback([](bool enabled) {
@@ -2194,22 +2912,24 @@ index 0000000..123ea8f
 +        }
 +
 +        void update() override {
-+            if (!config::get<"level.shadowmode", bool>(false) || !config::get<"level.shadowmode.icon", bool>(false))
-+                return;
++            if (!config::get<"level.shadowmode", bool>(false)) return;
 +
 +            auto* pl = utils::get<PlayLayer>();
 +            if (!pl) {
-+                if (!s_shadowSaved.empty()) {
-+                    s_shadowSaved.clear();
-+                    s_shadowSavedIndex.clear();
-+                }
++                if (!s_shadowBatches.empty() || !s_shadowSaved.empty()) disableShadowMode();
 +                return;
 +            }
 +
-+            // only the icon's sprites (the player node's children), not the PlayerObject itself,
-+            // so GD's own player color state is never touched
-+            for (auto* player : {pl->m_player1, pl->m_player2}) {
-+                if (player) darkenChildren(player);
++            if (auto* program = shadowProgram())
++                applyShadowShader(pl->m_objectLayer, program);
++
++            updateShadowFill(pl, true);
++
++            if (config::get<"level.shadowmode.icon", bool>(false)) {
++                // only the icon's sprites (the player node's children), never the PlayerObject itself
++                for (auto* player : {pl->m_player1, pl->m_player2}) {
++                    if (player) darkenChildren(player);
++                }
 +            }
 +        }
 +
@@ -2218,8 +2938,8 @@ index 0000000..123ea8f
 +
 +    REGISTER_HACK(ShadowMode)
 +
-+    /// Color channels that stay untouched: BG, ground 1, ground line, ground 2, middleground 1 and 2.
-+    static bool isScenery(int colorID) {
++    /// Color channels drawn as flat scenery: BG, ground 1, ground line, ground 2, middleground 1 and 2.
++    static bool isShadowScenery(int colorID) {
 +        switch (colorID) {
 +            case 1000: case 1001: case 1002: case 1009: case 1013: case 1014:
 +                return true;
@@ -2244,8 +2964,24 @@ index 0000000..123ea8f
 +            int unk1,
 +            int unk2
 +        ) override {
-+            if (!m_isEditor && !isScenery(colorID)) {
-+                color = cocos2d::ccColor3B{0, 0, 0};
++            if (!m_isEditor) {
++                if (isShadowScenery(colorID)) {
++                    auto bg = config::get<"level.shadowmode.bgcolor", gui::Color>(gui::Color(0.44f, 0.44f, 0.44f, 1.f));
++                    cocos2d::ccColor3B flat = bg.toCCColor3B();
++                    if (colorID == 1001 || colorID == 1009) {
++                        // ground slightly darker so the floor is still visible
++                        flat = cocos2d::ccColor3B{
++                            static_cast<GLubyte>(flat.r * 0.75f),
++                            static_cast<GLubyte>(flat.g * 0.75f),
++                            static_cast<GLubyte>(flat.b * 0.75f)
++                        };
++                    } else if (colorID == 1002) {
++                        flat = cocos2d::ccColor3B{255, 255, 255}; // ground line
++                    }
++                    color = flat;
++                } else {
++                    color = cocos2d::ccColor3B{0, 0, 0};
++                }
 +                colorIDToCopy = 0; // a channel copying another one would otherwise ignore the color above
 +            }
 +
@@ -2257,13 +2993,94 @@ index 0000000..123ea8f
 +    };
 +
 +    class $modify(ShadowModePLHook, PlayLayer) {
++        struct Fields {
++            std::vector<GameObject*> m_solids; // owned by the level for the PlayLayer's whole lifetime
++            ShadowFillNode* m_fill = nullptr;  // child of the object layer
++        };
++
++        void addObject(GameObject* obj) {
++            PlayLayer::addObject(obj);
++            if (obj->m_objectType == GameObjectType::Solid)
++                m_fields->m_solids.push_back(obj);
++        }
++
 +        void onQuit() {
-+            // sprites are destroyed with the level; drop the saved colors
-+            s_shadowSaved.clear();
-+            s_shadowSavedIndex.clear();
++            disableShadowMode();
 +            PlayLayer::onQuit();
 +        }
++
++        /// Visible area of the screen in object-layer coordinates (plus a margin).
++        cocos2d::CCRect shadowViewRect() {
++            auto winSize = utils::get<cocos2d::CCDirector>()->getWinSize();
++            std::array<cocos2d::CCPoint, 4> screen = {
++                cocos2d::CCPoint{0.f, 0.f}, cocos2d::CCPoint{winSize.width, 0.f},
++                cocos2d::CCPoint{0.f, winSize.height}, cocos2d::CCPoint{winSize.width, winSize.height}
++            };
++            float minX = FLT_MAX, minY = FLT_MAX, maxX = -FLT_MAX, maxY = -FLT_MAX;
++            for (auto const& point : screen) {
++                auto local = m_objectLayer->convertToNodeSpace(point);
++                minX = std::min(minX, local.x);
++                minY = std::min(minY, local.y);
++                maxX = std::max(maxX, local.x);
++                maxY = std::max(maxY, local.y);
++            }
++            constexpr float margin = 90.f;
++            return {minX - margin, minY - margin, (maxX - minX) + margin * 2.f, (maxY - minY) + margin * 2.f};
++        }
++
++        void drawShadowFill(bool enabled) {
++            auto fields = m_fields.self();
++            if (!enabled) {
++                if (fields->m_fill) fields->m_fill->clear();
++                return;
++            }
++            if (!m_objectLayer) return;
++
++            if (!fields->m_fill) {
++                fields->m_fill = ShadowFillNode::create();
++                if (!fields->m_fill) return;
++                fields->m_fill->setID("shadow-mode-fill"_spr);
++                m_objectLayer->addChild(fields->m_fill, -10000); // behind every object batch
++            }
++
++            auto* node = fields->m_fill;
++            node->clear();
++
++            auto view = this->shadowViewRect();
++            cocos2d::ccColor4F const black{0.f, 0.f, 0.f, 1.f};
++
++            for (auto* obj : fields->m_solids) {
++                // only blocks that are actually being drawn right now
++                if (!obj->getParent() || !obj->isVisible()) continue;
++                if (obj->m_isHide || obj->m_isInvisible || obj->m_isInvisibleBlock || obj->m_isGroupDisabled || obj->m_isDisabled) continue;
++                if (obj->getOpacity() < 20) continue;
++
++                auto rect = obj->getObjectRect();
++                if (!rect.intersectsRect(view)) continue;
++
++                std::array<cocos2d::CCPoint, 4> corners;
++                float rotation = std::fmod(std::abs(obj->getRotation()), 90.f);
++                if (rotation < 0.01f || rotation > 89.99f) {
++                    corners = {
++                        cocos2d::CCPoint{rect.getMinX(), rect.getMinY()}, cocos2d::CCPoint{rect.getMaxX(), rect.getMinY()},
++                        cocos2d::CCPoint{rect.getMaxX(), rect.getMaxY()}, cocos2d::CCPoint{rect.getMinX(), rect.getMaxY()}
++                    };
++                } else {
++                    // rotated block: use GD's own oriented box
++                    auto* box = obj->getOrientedBox();
++                    if (!box) continue;
++                    obj->updateOrientedBox();
++                    for (size_t i = 0; i < 4; ++i) corners[i] = box->m_corners[i];
++                }
++
++                node->drawPolygon(corners.data(), 4, black, 0.f, black);
++            }
++        }
 +    };
++
++    static void updateShadowFill(PlayLayer* pl, bool enabled) {
++        if (pl) static_cast<ShadowModePLHook*>(pl)->drawShadowFill(enabled);
++    }
 +}
 diff --git a/src/hacks/Level/VisualOverlays.cpp b/src/hacks/Level/VisualOverlays.cpp
 new file mode 100644
@@ -3134,10 +3951,10 @@ index 0000000..09f9e7b
 +}
 diff --git a/src/modules/i18n/builtin-strings.cpp b/src/modules/i18n/builtin-strings.cpp
 new file mode 100644
-index 0000000..9016094
+index 0000000..7c4dff5
 --- /dev/null
 +++ b/src/modules/i18n/builtin-strings.cpp
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,168 @@
 +// Built-in English strings for features added after the last translations sync.
 +// They are only used when the selected language (and its fallback) don't have the key.
 +// The same strings are in translations-en_US-additions.json, for merging into the translations repo.
@@ -3168,9 +3985,9 @@ index 0000000..9016094
 +            {"global.threadpriority", "Thread Priority"},
 +            {"global.threadpriority.desc", "Raises the priority of the game process so Windows schedules it ahead of background apps."},
 +            {"global.custombg", "Custom Background"},
-+            {"global.custombg.desc", "Replaces the blue gradient menu background with an image of your choice."},
-+            {"global.custombg.path", "Image Path"},
-+            {"global.custombg.pick", "Choose Image"},
++            {"global.custombg.desc", "Shows your own image or animated GIF behind every menu, stretched to fill the whole screen."},
++            {"global.custombg.path", "Image / GIF Path"},
++            {"global.custombg.pick", "Choose Image or GIF"},
 +            {"global.savebackups", "Save Backups"},
 +            {"global.savebackups.desc", "Backs up your GD save files (CCGameManager/CCLocalLevels) every time the game starts."},
 +            {"global.savebackups.keep", "Backups To Keep"},
@@ -3218,9 +4035,12 @@ index 0000000..9016094
 +            {"level.noorbrings", "No Orb Rings"},
 +            {"level.noorbrings.desc", "Removes the expanding ring effect when you hit or touch an orb."},
 +            {"level.shadowmode", "Shadow Mode"},
-+            {"level.shadowmode.desc", "Turns every block, spike and decoration into a solid black silhouette. The background, ground and middleground keep their colors."},
++            {"level.shadowmode.desc", "Turns every block, spike and decoration into a solid black silhouette on a plain background. Orbs, coins, pads and portals keep their colors."},
++            {"level.shadowmode.bgcolor", "Background Color"},
 +            {"level.shadowmode.icon", "Black Icon"},
 +            {"level.shadowmode.icon.desc", "Makes your icon a black silhouette too."},
++            {"level.endscreeninfo", "End Screen Info"},
++            {"level.endscreeninfo.desc", "When you finish a level, the end screen also shows your noclip deaths and accuracy (if you used noclip) and the percentage you started from (if you played from a StartPos)."},
 +            {"level.hideattempts", "Hide Attempts"},
 +            {"level.hideattempts.desc", "Hides the \"Attempt N\" text."},
 +            {"level.hideprogressbar", "Hide Progress Bar"},
@@ -3367,10 +4187,10 @@ index 15e5e6f..20b754f 100644
      template<typename... Args>
 diff --git a/translations-en_US-additions.json b/translations-en_US-additions.json
 new file mode 100644
-index 0000000..647f2be
+index 0000000..2766cc3
 --- /dev/null
 +++ b/translations-en_US-additions.json
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,155 @@
 +{
 +    "global.ignoreesc": "Ignore ESC",
 +    "global.ignoreesc.desc": "Pressing Escape while playing a level does nothing (it still works in the pause menu and on the end screen).",
@@ -3393,9 +4213,9 @@ index 0000000..647f2be
 +    "global.threadpriority": "Thread Priority",
 +    "global.threadpriority.desc": "Raises the priority of the game process so Windows schedules it ahead of background apps.",
 +    "global.custombg": "Custom Background",
-+    "global.custombg.desc": "Replaces the blue gradient menu background with an image of your choice.",
-+    "global.custombg.path": "Image Path",
-+    "global.custombg.pick": "Choose Image",
++    "global.custombg.desc": "Shows your own image or animated GIF behind every menu, stretched to fill the whole screen.",
++    "global.custombg.path": "Image / GIF Path",
++    "global.custombg.pick": "Choose Image or GIF",
 +    "global.savebackups": "Save Backups",
 +    "global.savebackups.desc": "Backs up your GD save files (CCGameManager/CCLocalLevels) every time the game starts.",
 +    "global.savebackups.keep": "Backups To Keep",
@@ -3443,9 +4263,12 @@ index 0000000..647f2be
 +    "level.noorbrings": "No Orb Rings",
 +    "level.noorbrings.desc": "Removes the expanding ring effect when you hit or touch an orb.",
 +    "level.shadowmode": "Shadow Mode",
-+    "level.shadowmode.desc": "Turns every block, spike and decoration into a solid black silhouette. The background, ground and middleground keep their colors.",
++    "level.shadowmode.desc": "Turns every block, spike and decoration into a solid black silhouette on a plain background. Orbs, coins, pads and portals keep their colors.",
++    "level.shadowmode.bgcolor": "Background Color",
 +    "level.shadowmode.icon": "Black Icon",
 +    "level.shadowmode.icon.desc": "Makes your icon a black silhouette too.",
++    "level.endscreeninfo": "End Screen Info",
++    "level.endscreeninfo.desc": "When you finish a level, the end screen also shows your noclip deaths and accuracy (if you used noclip) and the percentage you started from (if you played from a StartPos).",
 +    "level.hideattempts": "Hide Attempts",
 +    "level.hideattempts.desc": "Hides the \"Attempt N\" text.",
 +    "level.hideprogressbar": "Hide Progress Bar",
