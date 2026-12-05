@@ -8,6 +8,8 @@ jobs:
   build:
     name: Build for Windows
     runs-on: windows-2022
+    permissions:
+      contents: write # needed to publish releases
 
     steps:
       - name: Keep line endings unchanged
@@ -36,3 +38,25 @@ jobs:
         with:
           name: Eclipse-with-Jade-features
           path: ${{ steps.build.outputs.build-output }}
+
+      - name: Publish a release (main branch only)
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES="Automatic build of ${SHORT_SHA}."
+          if [ -n "$COMMIT_MESSAGE" ]; then
+            NOTES="$(printf '%s\n\n%s' "$COMMIT_MESSAGE" "$NOTES")"
+          fi
+          cd "$GITHUB_WORKSPACE/output"
+          ls -la
+          gh release create "$TAG" *.geode \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Eclipse with Jade features #${{ github.run_number }}" \
+            --notes "$NOTES" \
+            --latest
