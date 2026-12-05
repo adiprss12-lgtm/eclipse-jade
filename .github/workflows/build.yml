@@ -7,7 +7,7 @@ on:
 jobs:
   build:
     name: Build for Windows
-    runs-on: windows-latest
+    runs-on: windows-2022
 
     steps:
       - name: Keep line endings unchanged
