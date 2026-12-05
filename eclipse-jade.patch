@@ -1,4 +1,4 @@
-From 48689accd3fd441fbe9801b879de3b0c375a1bec Mon Sep 17 00:00:00 2001
+From 051d94ee0111aba58eaa01d4f534f78c63c9dc0a Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
@@ -19,19 +19,20 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Labels/SessionStats.cpp      |  86 ++++++++
  src/hacks/Level/AutoDeafen.cpp         | 157 ++++++++++++++
  src/hacks/Level/HideElements.cpp       | 190 +++++++++++++++++
- src/hacks/Level/NoEffects.cpp          |  82 ++++++++
+ src/hacks/Level/NoEffects.cpp          | 167 +++++++++++++++
  src/hacks/Level/PracticeTools.cpp      | 164 +++++++++++++++
+ src/hacks/Level/ShadowMode.cpp         | 150 +++++++++++++
  src/hacks/Level/VisualOverlays.cpp     | 281 +++++++++++++++++++++++++
  src/hacks/Player/ClickSounds.cpp       | 171 +++++++++++++++
  src/hacks/Player/InputMods.cpp         |  94 +++++++++
  src/hacks/Player/MovementMods.cpp      | 114 ++++++++++
  src/hacks/Player/Noclip.cpp            |  16 ++
  src/hacks/Shortcuts/ExtraShortcuts.cpp | 136 ++++++++++++
- src/modules/i18n/builtin-strings.cpp   | 161 ++++++++++++++
+ src/modules/i18n/builtin-strings.cpp   | 165 +++++++++++++++
  src/modules/i18n/translations.cpp      |  21 ++
  src/modules/i18n/translations.hpp      |   5 +
- translations-en_US-additions.json      | 148 +++++++++++++
- 27 files changed, 2995 insertions(+)
+ translations-en_US-additions.json      | 152 +++++++++++++
+ 28 files changed, 3238 insertions(+)
  create mode 100644 JADE-LITE-PARITY.md
  create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
  create mode 100644 src/hacks/Creator/ZoomBypass.cpp
@@ -47,6 +48,7 @@ Subject: [PATCH] Add Jade Lite parity features
  create mode 100644 src/hacks/Level/HideElements.cpp
  create mode 100644 src/hacks/Level/NoEffects.cpp
  create mode 100644 src/hacks/Level/PracticeTools.cpp
+ create mode 100644 src/hacks/Level/ShadowMode.cpp
  create mode 100644 src/hacks/Level/VisualOverlays.cpp
  create mode 100644 src/hacks/Player/ClickSounds.cpp
  create mode 100644 src/hacks/Player/InputMods.cpp
@@ -57,7 +59,7 @@ Subject: [PATCH] Add Jade Lite parity features
 
 diff --git a/JADE-LITE-PARITY.md b/JADE-LITE-PARITY.md
 new file mode 100644
-index 0000000..8d9da9f
+index 0000000..92a6729
 --- /dev/null
 +++ b/JADE-LITE-PARITY.md
 @@ -0,0 +1,201 @@
@@ -167,7 +169,7 @@ index 0000000..8d9da9f
 +| Hide Background | **New** – Level › Hide Background |
 +| Hide Pause Button | **New** – Level › Hide Pause Button |
 +| Hide Practice Buttons | **New** – Level › Hide Practice Buttons |
-+| Shadow Mode | Not added (unclear what it does in Jade) |
++| Shadow Mode | **New** – Level › Shadow Mode (black level; "Black Icon" option for the player) |
 +
 +## Labels
 +| Jade Lite | Eclipse |
@@ -1766,20 +1768,24 @@ index 0000000..59ecfde
 +}
 diff --git a/src/hacks/Level/NoEffects.cpp b/src/hacks/Level/NoEffects.cpp
 new file mode 100644
-index 0000000..d7cf743
+index 0000000..d8fdf5e
 --- /dev/null
 +++ b/src/hacks/Level/NoEffects.cpp
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,167 @@
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
 +#include <modules/gui/components/toggle.hpp>
 +#include <modules/hack/hack.hpp>
 +
-+#include <Geode/modify/FMODAudioEngine.hpp>
++#include <Geode/modify/CCCircleWave.hpp>
 +#include <Geode/modify/GJBaseGameLayer.hpp>
++#include <Geode/modify/PlayerObject.hpp>
++#include <Geode/modify/PlayLayer.hpp>
 +#include <Geode/modify/RingObject.hpp>
 +
 +namespace eclipse::hacks::Level {
++    static void applyNoPulse(bool enabled);
++
 +    /// No Shake: disables camera shake from shake triggers.
 +    class $hack(NoShake) {
 +        void init() override {
@@ -1790,17 +1796,21 @@ index 0000000..d7cf743
 +        [[nodiscard]] const char* getId() const override { return "No Shake"; }
 +    };
 +
-+    /// No Pulse: keeps music-reactive objects at their resting size.
++    /// No Pulse: stops orbs and other music-reactive objects from pulsing,
++    /// the same as ticking "No Audio Scale" on every object in the editor.
 +    class $hack(NoPulse) {
 +        void init() override {
 +            auto tab = gui::MenuTab::find("tab.level");
-+            tab->addToggle("level.nopulse")->setDescription()->handleKeybinds();
++            tab->addToggle("level.nopulse")
++               ->setDescription()
++               ->handleKeybinds()
++               ->callback([](bool enabled) { applyNoPulse(enabled); });
 +        }
 +
 +        [[nodiscard]] const char* getId() const override { return "No Pulse"; }
 +    };
 +
-+    /// No Orb Rings: removes the expanding circle effect when you hit an orb.
++    /// No Orb Rings: removes the expanding ring effect when you hit an orb.
 +    class $hack(NoOrbRings) {
 +        void init() override {
 +            auto tab = gui::MenuTab::find("tab.level");
@@ -1814,8 +1824,12 @@ index 0000000..d7cf743
 +    REGISTER_HACK(NoPulse)
 +    REGISTER_HACK(NoOrbRings)
 +
++    /* No Shake */
++
 +    class $modify(NoShakeGJBGLHook, GJBaseGameLayer) {
 +        ADD_HOOKS_DELEGATE("level.noshake")
++
++        void shakeCamera(float duration, float strength, float interval) {}
 +
 +        void clearShake() {
 +            m_gameState.m_cameraShakeDuration = 0.f;
@@ -1830,19 +1844,67 @@ index 0000000..d7cf743
 +        }
 +    };
 +
-+    class $modify(NoPulseFMODHook, FMODAudioEngine) {
-+        static void onModify(auto& self) {
-+            // run outermost so Legacy Pulse's recalculation is overridden
-+            FIRST_PRIORITY("FMODAudioEngine::update");
-+            HOOKS_TOGGLE_ALL("level.nopulse");
-+        }
++    /* No Pulse */
 +
-+        void update(float dt) {
-+            FMODAudioEngine::update(dt);
-+            // 0.1 is the value GD computes for silence, i.e. objects at rest
-+            m_pulse1 = 0.1f;
-+            m_pulse2 = 0.1f;
-+            m_pulse3 = 0.f;
++    // Objects that pulse with the music have m_usesAudioScale set; GD skips the pulse for objects
++    // with m_hasNoAudioScale (the editor's "No Audio Scale" option). We remember which objects we
++    // changed so the toggle can be turned off again mid-level.
++    class $modify(NoPulsePLHook, PlayLayer) {
++        struct Fields {
++            std::vector<GameObject*> m_pulsingObjects; // objects are owned by the level for its whole lifetime
++        };
++
++        void addObject(GameObject* obj) {
++            PlayLayer::addObject(obj);
++            if (!obj->m_usesAudioScale || obj->m_hasNoAudioScale) return;
++
++            m_fields->m_pulsingObjects.push_back(obj);
++            if (config::get<"level.nopulse", bool>(false))
++                obj->m_hasNoAudioScale = true;
++        }
++    };
++
++    static void applyNoPulse(bool enabled) {
++        auto* pl = utils::get<PlayLayer>();
++        if (!pl) return;
++
++        for (auto* obj : static_cast<NoPulsePLHook*>(pl)->m_fields->m_pulsingObjects) {
++            obj->m_hasNoAudioScale = enabled;
++            // reset the size it was frozen at mid-pulse
++            if (enabled) obj->setRScale(1.f);
++        }
++    }
++
++    /* No Orb Rings */
++
++    // The ring is a CCCircleWave spawned while an orb is being activated. Rather than guessing
++    // which (possibly inlined) function creates it, hide every circle wave created during orb activation.
++    static int s_orbActivationDepth = 0;
++
++    struct OrbActivationScope {
++        OrbActivationScope() { ++s_orbActivationDepth; }
++        ~OrbActivationScope() { --s_orbActivationDepth; }
++    };
++
++    static bool shouldHideOrbRing() {
++        return s_orbActivationDepth > 0 && config::get<"level.noorbrings", bool>(false);
++    }
++
++    class $modify(NoOrbRingsPOHook, PlayerObject) {
++        ADD_HOOKS_DELEGATE("level.noorbrings")
++
++        void ringJump(RingObject* object, bool skipCheck) {
++            OrbActivationScope scope;
++            PlayerObject::ringJump(object, skipCheck);
++        }
++    };
++
++    class $modify(NoOrbRingsGJBGLHook, GJBaseGameLayer) {
++        ADD_HOOKS_DELEGATE("level.noorbrings")
++
++        void playerTouchedRing(PlayerObject* player, RingObject* object) {
++            OrbActivationScope scope;
++            GJBaseGameLayer::playerTouchedRing(player, object);
 +        }
 +    };
 +
@@ -1850,6 +1912,31 @@ index 0000000..d7cf743
 +        ADD_HOOKS_DELEGATE("level.noorbrings")
 +
 +        void spawnCircle() {}
++
++        void powerOnObject(int state) override {
++            OrbActivationScope scope;
++            RingObject::powerOnObject(state);
++        }
++
++        void triggerActivated(float xPosition) override {
++            OrbActivationScope scope;
++            RingObject::triggerActivated(xPosition);
++        }
++    };
++
++    class $modify(NoOrbRingsCWHook, CCCircleWave) {
++        ADD_HOOKS_DELEGATE("level.noorbrings")
++
++        bool init(float startRadius, float endRadius, float duration, bool fadeIn, bool easeOut) {
++            if (!CCCircleWave::init(startRadius, endRadius, duration, fadeIn, easeOut)) return false;
++            if (shouldHideOrbRing()) this->setVisible(false);
++            return true;
++        }
++
++        void setPosition(cocos2d::CCPoint const& position) override {
++            CCCircleWave::setPosition(position);
++            if (shouldHideOrbRing()) this->setVisible(false);
++        }
 +    };
 +}
 diff --git a/src/hacks/Level/PracticeTools.cpp b/src/hacks/Level/PracticeTools.cpp
@@ -2019,6 +2106,162 @@ index 0000000..5b78657
 +                    fields->m_lastAutoCheckpointTime = levelTime;
 +                }
 +            }
++        }
++    };
++}
+diff --git a/src/hacks/Level/ShadowMode.cpp b/src/hacks/Level/ShadowMode.cpp
+new file mode 100644
+index 0000000..123ea8f
+--- /dev/null
++++ b/src/hacks/Level/ShadowMode.cpp
+@@ -0,0 +1,150 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++
++#include <Geode/modify/GJBaseGameLayer.hpp>
++#include <Geode/modify/PlayLayer.hpp>
++
++#include <unordered_map>
++
++namespace eclipse::hacks::Level {
++    /// Shadow Mode: every block, spike and decoration is drawn as a solid black silhouette,
++    /// while the background, ground, ground line and middleground keep their colors.
++    /// Option "Black Icon": the player icon becomes a black silhouette too.
++
++    /// Original colors of the icon sprites we darkened, so they can be restored.
++    struct ShadowSavedColor {
++        geode::WeakRef<cocos2d::CCSprite> sprite;
++        cocos2d::ccColor3B color;
++    };
++
++    static std::vector<ShadowSavedColor> s_shadowSaved;
++    static std::unordered_map<cocos2d::CCSprite*, size_t> s_shadowSavedIndex;
++
++    static void restoreShadowIcons() {
++        for (auto& saved : s_shadowSaved) {
++            if (auto sprite = saved.sprite.lock())
++                sprite->setColor(saved.color);
++        }
++        s_shadowSaved.clear();
++        s_shadowSavedIndex.clear();
++    }
++
++    static void darkenSprite(cocos2d::CCSprite* sprite) {
++        const cocos2d::ccColor3B black{0, 0, 0};
++        auto current = sprite->getColor();
++        if (current.r == 0 && current.g == 0 && current.b == 0) return;
++
++        // remember the original color the first time we touch this sprite
++        auto it = s_shadowSavedIndex.find(sprite);
++        bool known = it != s_shadowSavedIndex.end() && s_shadowSaved[it->second].sprite.lock().data() == sprite;
++        if (!known) {
++            s_shadowSavedIndex[sprite] = s_shadowSaved.size();
++            s_shadowSaved.push_back({geode::WeakRef<cocos2d::CCSprite>(sprite), current});
++        }
++
++        sprite->setColor(black);
++    }
++
++    static void darkenChildren(cocos2d::CCNode* node, int depth = 0) {
++        if (!node || depth > 6 || !node->getChildren()) return;
++        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++            if (auto* sprite = geode::cast::typeinfo_cast<cocos2d::CCSprite*>(child))
++                darkenSprite(sprite);
++            darkenChildren(child, depth + 1);
++        }
++    }
++
++    class $hack(ShadowMode) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            config::setIfEmpty("level.shadowmode.icon", false);
++
++            tab->addToggle("level.shadowmode")
++               ->setDescription()
++               ->handleKeybinds()
++               ->callback([](bool enabled) {
++                   if (!enabled) restoreShadowIcons();
++               })
++               ->addOptions([](auto options) {
++                   options->addToggle("level.shadowmode.icon")
++                          ->setDescription()
++                          ->callback([](bool enabled) {
++                              if (!enabled) restoreShadowIcons();
++                          });
++               });
++        }
++
++        void update() override {
++            if (!config::get<"level.shadowmode", bool>(false) || !config::get<"level.shadowmode.icon", bool>(false))
++                return;
++
++            auto* pl = utils::get<PlayLayer>();
++            if (!pl) {
++                if (!s_shadowSaved.empty()) {
++                    s_shadowSaved.clear();
++                    s_shadowSavedIndex.clear();
++                }
++                return;
++            }
++
++            // only the icon's sprites (the player node's children), not the PlayerObject itself,
++            // so GD's own player color state is never touched
++            for (auto* player : {pl->m_player1, pl->m_player2}) {
++                if (player) darkenChildren(player);
++            }
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Shadow Mode"; }
++    };
++
++    REGISTER_HACK(ShadowMode)
++
++    /// Color channels that stay untouched: BG, ground 1, ground line, ground 2, middleground 1 and 2.
++    static bool isScenery(int colorID) {
++        switch (colorID) {
++            case 1000: case 1001: case 1002: case 1009: case 1013: case 1014:
++                return true;
++            default:
++                return false;
++        }
++    }
++
++    class $modify(ShadowModeGJBGLHook, GJBaseGameLayer) {
++        ADD_HOOKS_DELEGATE("level.shadowmode")
++
++        void updateColor(
++            cocos2d::ccColor3B& color,
++            float fadeTime,
++            int colorID,
++            bool blending,
++            float opacity,
++            cocos2d::ccHSVValue& copyHSV,
++            int colorIDToCopy,
++            bool copyOpacity,
++            EffectGameObject* callerObject,
++            int unk1,
++            int unk2
++        ) override {
++            if (!m_isEditor && !isScenery(colorID)) {
++                color = cocos2d::ccColor3B{0, 0, 0};
++                colorIDToCopy = 0; // a channel copying another one would otherwise ignore the color above
++            }
++
++            GJBaseGameLayer::updateColor(
++                color, fadeTime, colorID, blending, opacity, copyHSV,
++                colorIDToCopy, copyOpacity, callerObject, unk1, unk2
++            );
++        }
++    };
++
++    class $modify(ShadowModePLHook, PlayLayer) {
++        void onQuit() {
++            // sprites are destroyed with the level; drop the saved colors
++            s_shadowSaved.clear();
++            s_shadowSavedIndex.clear();
++            PlayLayer::onQuit();
 +        }
 +    };
 +}
@@ -2891,10 +3134,10 @@ index 0000000..09f9e7b
 +}
 diff --git a/src/modules/i18n/builtin-strings.cpp b/src/modules/i18n/builtin-strings.cpp
 new file mode 100644
-index 0000000..8cec71f
+index 0000000..9016094
 --- /dev/null
 +++ b/src/modules/i18n/builtin-strings.cpp
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,165 @@
 +// Built-in English strings for features added after the last translations sync.
 +// They are only used when the selected language (and its fallback) don't have the key.
 +// The same strings are in translations-en_US-additions.json, for merging into the translations repo.
@@ -2971,9 +3214,13 @@ index 0000000..8cec71f
 +            {"level.noshake", "No Shake"},
 +            {"level.noshake.desc", "Disables camera shake from shake triggers."},
 +            {"level.nopulse", "No Pulse"},
-+            {"level.nopulse.desc", "Keeps music-reactive (pulsing) objects at their resting size."},
++            {"level.nopulse.desc", "Stops orbs and other objects from pulsing to the music (like ticking \"No Audio Scale\" on every object)."},
 +            {"level.noorbrings", "No Orb Rings"},
-+            {"level.noorbrings.desc", "Removes the expanding ring effect when you hit an orb."},
++            {"level.noorbrings.desc", "Removes the expanding ring effect when you hit or touch an orb."},
++            {"level.shadowmode", "Shadow Mode"},
++            {"level.shadowmode.desc", "Turns every block, spike and decoration into a solid black silhouette. The background, ground and middleground keep their colors."},
++            {"level.shadowmode.icon", "Black Icon"},
++            {"level.shadowmode.icon.desc", "Makes your icon a black silhouette too."},
 +            {"level.hideattempts", "Hide Attempts"},
 +            {"level.hideattempts.desc", "Hides the \"Attempt N\" text."},
 +            {"level.hideprogressbar", "Hide Progress Bar"},
@@ -3120,10 +3367,10 @@ index 15e5e6f..20b754f 100644
      template<typename... Args>
 diff --git a/translations-en_US-additions.json b/translations-en_US-additions.json
 new file mode 100644
-index 0000000..f154879
+index 0000000..647f2be
 --- /dev/null
 +++ b/translations-en_US-additions.json
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,152 @@
 +{
 +    "global.ignoreesc": "Ignore ESC",
 +    "global.ignoreesc.desc": "Pressing Escape while playing a level does nothing (it still works in the pause menu and on the end screen).",
@@ -3192,9 +3439,13 @@ index 0000000..f154879
 +    "level.noshake": "No Shake",
 +    "level.noshake.desc": "Disables camera shake from shake triggers.",
 +    "level.nopulse": "No Pulse",
-+    "level.nopulse.desc": "Keeps music-reactive (pulsing) objects at their resting size.",
++    "level.nopulse.desc": "Stops orbs and other objects from pulsing to the music (like ticking \"No Audio Scale\" on every object).",
 +    "level.noorbrings": "No Orb Rings",
-+    "level.noorbrings.desc": "Removes the expanding ring effect when you hit an orb.",
++    "level.noorbrings.desc": "Removes the expanding ring effect when you hit or touch an orb.",
++    "level.shadowmode": "Shadow Mode",
++    "level.shadowmode.desc": "Turns every block, spike and decoration into a solid black silhouette. The background, ground and middleground keep their colors.",
++    "level.shadowmode.icon": "Black Icon",
++    "level.shadowmode.icon.desc": "Makes your icon a black silhouette too.",
 +    "level.hideattempts": "Hide Attempts",
 +    "level.hideattempts.desc": "Hides the \"Attempt N\" text.",
 +    "level.hideprogressbar": "Hide Progress Bar",
