@@ -1,4 +1,4 @@
-From 45b042097f9ae05284417f65230b972b0a1ec779 Mon Sep 17 00:00:00 2001
+From a96de23a6153fedf13aaf1b4b0d3d0a9ee6bd5b4 Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
@@ -17,13 +17,13 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Labels/InputDisplay.cpp      | 135 ++++++
  src/hacks/Labels/Labels.cpp            |   5 +
  src/hacks/Labels/SessionStats.cpp      |  86 ++++
- src/hacks/Level/AutoDeafen.cpp         | 157 +++++++
+ src/hacks/Level/AutoDeafen.cpp         | 214 +++++++++
  src/hacks/Level/CustomStartPos.cpp     | 613 +++++++++++++++++++++++++
- src/hacks/Level/EndScreenInfo.cpp      | 223 +++++++++
+ src/hacks/Level/EndScreenInfo.cpp      | 315 +++++++++++++
  src/hacks/Level/HideElements.cpp       | 190 ++++++++
  src/hacks/Level/NoEffects.cpp          | 167 +++++++
  src/hacks/Level/PracticeTools.cpp      | 164 +++++++
- src/hacks/Level/ShadowMode.cpp         | 527 +++++++++++++++++++++
+ src/hacks/Level/ShadowMode.cpp         | 584 +++++++++++++++++++++++
  src/hacks/Level/StartPosShared.hpp     |   9 +
  src/hacks/Level/StartPosSwitcher.cpp   |  14 +-
  src/hacks/Level/VisualOverlays.cpp     | 281 ++++++++++++
@@ -32,11 +32,11 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Player/MovementMods.cpp      | 114 +++++
  src/hacks/Player/Noclip.cpp            |  16 +
  src/hacks/Shortcuts/ExtraShortcuts.cpp | 136 ++++++
- src/modules/i18n/builtin-strings.cpp   | 194 ++++++++
+ src/modules/i18n/builtin-strings.cpp   | 195 ++++++++
  src/modules/i18n/translations.cpp      |  21 +
  src/modules/i18n/translations.hpp      |   5 +
- translations-en_US-additions.json      | 181 ++++++++
- 32 files changed, 4991 insertions(+), 3 deletions(-)
+ translations-en_US-additions.json      | 182 ++++++++
+ 32 files changed, 5199 insertions(+), 3 deletions(-)
  create mode 100644 JADE-LITE-PARITY.md
  create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
  create mode 100644 src/hacks/Creator/ZoomBypass.cpp
@@ -66,7 +66,7 @@ Subject: [PATCH] Add Jade Lite parity features
 
 diff --git a/JADE-LITE-PARITY.md b/JADE-LITE-PARITY.md
 new file mode 100644
-index 0000000..df679f0
+index 0000000..d19ff19
 --- /dev/null
 +++ b/JADE-LITE-PARITY.md
 @@ -0,0 +1,203 @@
@@ -135,7 +135,7 @@ index 0000000..df679f0
 +| Noclip at % | **New** – Player › Noclip › Noclip At % |
 +| Kill Player | **New** – Player › Kill Player (button + keybind) |
 +| Song Swap / Song Changer | Not added (Jukebox / Music Customizer cover this) |
-+| Auto Deafen | **New** – Level › Auto Deafen (Windows) |
++| Auto Deafen | **New** – Level › Auto Deafen (Windows; percentage saved per level, 0% = off by default; never triggers from a StartPos) |
 +| No Music Fade | No Music Fade Out (existing) |
 +| Auto Checkpoints | **New** – Level › Auto Checkpoints |
 +| Disable Start Positions | **New** – Level › Disable Start Positions |
@@ -1878,10 +1878,10 @@ index 0000000..72c6b18
 +}
 diff --git a/src/hacks/Level/AutoDeafen.cpp b/src/hacks/Level/AutoDeafen.cpp
 new file mode 100644
-index 0000000..5e5567c
+index 0000000..1fbb470
 --- /dev/null
 +++ b/src/hacks/Level/AutoDeafen.cpp
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,214 @@
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
 +#include <modules/gui/components/input-float.hpp>
@@ -1978,20 +1978,66 @@ index 0000000..5e5567c
 +        sendHotkey(config::get<"level.autodeafen.key", keybinds::KeybindProps>(keybinds::KeybindProps{}));
 +    }
 +
-+    /// Auto Deafen: presses your Discord deafen hotkey when you reach a set percentage,
-+    /// and presses it again when the attempt ends.
++    /// The deafen percentage is saved per level. This is the level being played ("" outside a level).
++    static std::string s_autoDeafenLevel;
++
++    /// A key that identifies a level across sessions (online ID, main level ID, or the name for local levels).
++    static std::string autoDeafenLevelKey(GJGameLevel* level) {
++        if (!level) return {};
++
++        int id = level->m_levelID.value();
++        if (level->m_levelType == GJLevelType::Main)
++            return fmt::format("main-{}", id);
++        if (level->m_levelType != GJLevelType::Editor && id > 0)
++            return fmt::format("online-{}", id);
++
++        uint32_t hash = 2166136261u; // FNV-1a of the name, since local levels have no ID
++        for (unsigned char c : std::string(level->m_levelName)) hash = (hash ^ c) * 16777619u;
++        return fmt::format("local-{:08x}", hash);
++    }
++
++    static std::string autoDeafenConfigKey(std::string_view level) {
++        return fmt::format("level.autodeafen.levels.{}", level);
++    }
++
++    /// Shows the current level's percentage in the menu (0% = off, the default for levels never set up).
++    static void loadAutoDeafenPercent(GJGameLevel* level) {
++        s_autoDeafenLevel = autoDeafenLevelKey(level);
++        float percent = s_autoDeafenLevel.empty()
++            ? 0.f
++            : config::get<float>(autoDeafenConfigKey(s_autoDeafenLevel), 0.f);
++        config::setTemp<float>("level.autodeafen.percent", percent);
++    }
++
++    /// Auto Deafen: presses your Discord deafen hotkey when you reach the percentage set for this level,
++    /// and presses it again when the attempt ends. Never deafens when playing from a StartPos.
 +    class $hack(AutoDeafen) {
 +        void init() override {
 +            auto tab = gui::MenuTab::find("tab.level");
-+            config::setIfEmpty("level.autodeafen.percent", 50.f);
 +            config::setIfEmpty("level.autodeafen.practice", false);
 +            config::setIfEmpty<keybinds::KeybindProps>("level.autodeafen.key", keybinds::Keys::None);
++
++            // the percentage used to be one global setting; it's per level now and only lives in temp storage
++            if (config::has("level.autodeafen.percent")) config::erase("level.autodeafen.percent");
++            config::setTemp<float>("level.autodeafen.percent", 0.f);
 +
 +            tab->addToggle("level.autodeafen")
 +               ->setDescription()
 +               ->handleKeybinds()
 +               ->addOptions([](auto options) {
-+                   options->addInputFloat("level.autodeafen.percent", 0.f, 100.f, "%.2f%%");
++                   options->addInputFloat("level.autodeafen.percent", 0.f, 100.f, "%.2f%%")
++                          ->setDescription()
++                          ->callback([](float value) {
++                              if (s_autoDeafenLevel.empty()) {
++                                  // not in a level: there's nothing to save this for
++                                  config::setTemp<float>("level.autodeafen.percent", 0.f);
++                                  return;
++                              }
++                              auto key = autoDeafenConfigKey(s_autoDeafenLevel);
++                              if (value <= 0.f) config::erase(key);
++                              else config::set<float>(key, value);
++                          })
++                          ->disableSaving();
 +                   options->addKeybind("level.autodeafen.key", "level.autodeafen.key")
 +                          ->setDescription("The hotkey you set for \"Toggle Deafen\" in Discord (Settings > Keybinds).");
 +                   options->addToggle("level.autodeafen.practice");
@@ -2003,6 +2049,20 @@ index 0000000..5e5567c
 +
 +    REGISTER_HACK(AutoDeafen)
 +
++    /// Tracks which level is open, whether or not Auto Deafen is on, so the menu always shows its percentage.
++    class $modify(AutoDeafenLevelPLHook, PlayLayer) {
++        bool init(GJGameLevel* level, bool dontCreateObjects) {
++            loadAutoDeafenPercent(level);
++            return PlayLayer::init(level, dontCreateObjects);
++        }
++
++        void onQuit() {
++            undeafen();
++            PlayLayer::onQuit();
++            loadAutoDeafenPercent(nullptr);
++        }
++    };
++
 +    class $modify(AutoDeafenPLHook, PlayLayer) {
 +        ADD_HOOKS_DELEGATE("level.autodeafen")
 +
@@ -2011,8 +2071,10 @@ index 0000000..5e5567c
 +
 +            if (s_deafened || m_isPlatformer || m_hasCompletedLevel || !m_player1 || m_player1->m_isDead) return;
 +            if (m_isPracticeMode && !config::get<"level.autodeafen.practice", bool>(false)) return;
++            if (m_startPosObject) return; // playing from a StartPos: Auto Deafen stays off
 +
-+            auto percent = config::get<"level.autodeafen.percent", double>(50.0);
++            auto percent = config::getTemp<float>("level.autodeafen.percent", 0.f);
++            if (percent <= 0.f) return; // off for this level
 +            if (utils::getActualProgress(this) < percent) return;
 +
 +            auto key = config::get<"level.autodeafen.key", keybinds::KeybindProps>(keybinds::KeybindProps{});
@@ -2025,11 +2087,6 @@ index 0000000..5e5567c
 +        void resetLevel() {
 +            undeafen();
 +            PlayLayer::resetLevel();
-+        }
-+
-+        void onQuit() {
-+            undeafen();
-+            PlayLayer::onQuit();
 +        }
 +
 +        void levelComplete() {
@@ -2660,10 +2717,10 @@ index 0000000..e08bfcb
 +}
 diff --git a/src/hacks/Level/EndScreenInfo.cpp b/src/hacks/Level/EndScreenInfo.cpp
 new file mode 100644
-index 0000000..d6b84c8
+index 0000000..155653a
 --- /dev/null
 +++ b/src/hacks/Level/EndScreenInfo.cpp
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,315 @@
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
 +#include <modules/gui/components/toggle.hpp>
@@ -2673,6 +2730,7 @@ index 0000000..d6b84c8
 +#include <Geode/modify/PlayLayer.hpp>
 +
 +#include <algorithm>
++#include <cfloat>
 +
 +namespace eclipse::hacks::Level {
 +    /// End Screen Info: when you complete a level, the end screen also shows
@@ -2750,64 +2808,151 @@ index 0000000..d6b84c8
 +        }
 +    }
 +
++    /// The coins GD shows under the stats when a level has them: a coin-shaped background sprite
++    /// ("secretCoin_b_01_001.png" / "secretCoin_2_b_01_001.png") for every coin, plus the coins themselves,
++    /// which GD keeps in m_coinsToAnimate while they drop in.
++    static void findEndScreenCoins(
++        cocos2d::CCNode* node, cocos2d::CCArray* coinsToAnimate,
++        std::vector<cocos2d::CCSpriteFrame*> const& coinFrames, std::vector<cocos2d::CCNode*>& out, int depth = 0
++    ) {
++        if (!node || depth > 3 || !node->getChildren()) return;
++        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++            if (geode::cast::typeinfo_cast<cocos2d::CCMenu*>(child)) continue;          // buttons
++            if (geode::cast::typeinfo_cast<cocos2d::CCLabelBMFont*>(child)) continue;   // text
++            if (!child->isVisible()) continue;
++
++            if (coinsToAnimate && coinsToAnimate->containsObject(child)) {
++                out.push_back(child);
++                continue;
++            }
++            if (auto* sprite = geode::cast::typeinfo_cast<cocos2d::CCSprite*>(child)) {
++                bool isCoin = false;
++                for (auto* frame : coinFrames) {
++                    if (sprite->isFrameDisplayed(frame)) isCoin = true;
++                }
++                if (isCoin) {
++                    out.push_back(child);
++                    continue;
++                }
++            }
++            if (geode::cast::typeinfo_cast<cocos2d::CCSpriteBatchNode*>(child)) continue;
++            findEndScreenCoins(child, coinsToAnimate, coinFrames, out, depth + 1);
++        }
++    }
++
++    /// Sprite frames of the coin backgrounds on the end screen (missing ones are skipped).
++    static std::vector<cocos2d::CCSpriteFrame*> const& endScreenCoinFrames() {
++        static std::vector<cocos2d::CCSpriteFrame*> s_frames;
++        static bool s_loaded = false;
++        if (!s_loaded) {
++            s_loaded = true;
++            auto* cache = cocos2d::CCSpriteFrameCache::sharedSpriteFrameCache();
++            for (auto const* name : {"secretCoin_b_01_001.png", "secretCoin_2_b_01_001.png"}) {
++                if (auto* frame = cache->spriteFrameByName(name)) {
++                    frame->retain(); // kept for the session
++                    s_frames.push_back(frame);
++                }
++            }
++        }
++        return s_frames;
++    }
++
++    /// Top edge (world space) of a node drawn at `scale`.
++    static float endScreenNodeTop(cocos2d::CCNode* node, float scale) {
++        auto* parent = node->getParent();
++        if (!parent) return -FLT_MAX;
++        auto size = node->getContentSize();
++        float localTop = node->getPositionY() + size.height * (1.f - node->getAnchorPoint().y) * scale;
++        return parent->convertToWorldSpace({node->getPositionX(), localTop}).y;
++    }
++
 +    class $modify(EndScreenInfoELLHook, EndLevelLayer) {
 +        struct Fields {
 +            std::vector<cocos2d::CCLabelBMFont*> m_statLines; // GD's stat labels and ours, top to bottom
++            std::vector<float> m_baseY;                       // their original positions and scales
++            std::vector<float> m_baseScale;
 +            cocos2d::CCLabelBMFont* m_lowestStat = nullptr;   // GD's "Time:" line
 +            float m_spacing = 0.f;
-+            bool m_fitted = false;
++            float m_fittedTop = -FLT_MAX;                     // highest obstacle the lines were fitted above
 +        };
 +
-+        /// Squeezes the stat lines together (and makes them a bit smaller) so they end above `text`.
-+        void fitStatsAbove(cocos2d::CCNode* text) {
-+            auto& lines = m_fields->m_statLines;
-+            if (lines.size() < 2 || m_fields->m_spacing <= 0.f) return;
++        /// Squeezes the stat lines together (and makes them a bit smaller) so they end above `worldTop`
++        /// (the top of the completion message or of the coins). Always starts from the original layout.
++        void fitStatsAbove(float worldTop) {
++            auto fields = m_fields.self();
++            auto& lines = fields->m_statLines;
++            if (lines.size() < 2 || fields->m_spacing <= 0.f || fields->m_baseY.size() != lines.size()) return;
 +
 +            auto* parent = lines.front()->getParent();
-+            auto* textParent = text->getParent();
-+            if (!parent || !textParent) return;
++            if (!parent) return;
++            float top = parent->convertToNodeSpace({0.f, worldTop}).y;
 +
-+            // top edge of the message, at full size (it may still be popping in)
-+            auto size = text->getContentSize();
-+            float scale = std::max(std::abs(text->getScaleY()), 1.f);
-+            float localTop = text->getPositionY() + size.height * (1.f - text->getAnchorPoint().y) * scale;
-+            auto top = parent->convertToNodeSpace(textParent->convertToWorldSpace({text->getPositionX(), localTop}));
++            float lastHalf = lines.back()->getContentSize().height * std::abs(fields->m_baseScale.back()) * 0.5f;
++            float minY = top + 4.f + lastHalf;
++            float firstY = fields->m_baseY.front();
 +
-+            auto* last = lines.back();
-+            float lastHalf = last->getContentSize().height * std::abs(last->getScaleY()) * 0.5f;
-+            float minY = top.y + 4.f + lastHalf;
-+            if (last->getPositionY() >= minY) return; // already clear of it
++            if (fields->m_baseY.back() >= minY) {
++                // the original layout already clears it
++                for (size_t i = 0; i < lines.size(); ++i) {
++                    lines[i]->setPositionY(fields->m_baseY[i]);
++                    lines[i]->setScale(fields->m_baseScale[i]);
++                }
++                return;
++            }
 +
-+            float firstY = lines.front()->getPositionY();
 +            float spacing = (firstY - minY) / static_cast<float>(lines.size() - 1);
 +            if (spacing <= 0.f) return;
 +
-+            float ratio = std::clamp(spacing / m_fields->m_spacing, 0.45f, 1.f);
++            float ratio = std::clamp(spacing / fields->m_spacing, 0.45f, 1.f);
 +            for (size_t i = 0; i < lines.size(); ++i) {
 +                lines[i]->setPositionY(firstY - spacing * static_cast<float>(i));
-+                lines[i]->setScale(lines[i]->getScale() * ratio);
++                lines[i]->setScale(fields->m_baseScale[i] * ratio);
 +            }
 +        }
 +
 +        void updateEndScreenMessage(float) {
 +            auto fields = m_fields.self();
 +            bool hide = config::get<"level.hidecompletiontext", bool>(false);
-+            if (!hide && (fields->m_fitted || fields->m_statLines.empty())) return;
++            bool fit = fields->m_statLines.size() >= 2;
++            if (!hide && !fit) return;
 +
 +            auto* anchorLabel = fields->m_lowestStat;
 +            if (!anchorLabel || !anchorLabel->getParent()) return;
 +            auto anchor = anchorLabel->getParent()->convertToWorldSpace(anchorLabel->getPosition());
 +            float maxDistanceX = utils::get<cocos2d::CCDirector>()->getWinSize().width * 0.3f;
 +
++            float obstacleTop = -FLT_MAX;
++
 +            std::vector<cocos2d::CCNode*> messages;
 +            findEndScreenMessages(this, anchor, maxDistanceX, fields->m_statLines, messages);
 +            for (auto* message : messages) {
 +                if (hide) {
 +                    message->setVisible(false);
-+                } else if (!fields->m_fitted && message->isVisible()) {
-+                    this->fitStatsAbove(message);
-+                    fields->m_fitted = true;
++                } else if (message->isVisible()) {
++                    // at full size: it may still be popping in
++                    float scale = std::max(std::abs(message->getScaleY()), 1.f);
++                    obstacleTop = std::max(obstacleTop, endScreenNodeTop(message, scale));
 +                }
++            }
++
++            if (!fit) return;
++
++            std::vector<cocos2d::CCNode*> coins;
++            findEndScreenCoins(m_mainLayer, m_coinsToAnimate, endScreenCoinFrames(), coins);
++            for (auto* coin : coins) {
++                if (!coin->getParent()) continue;
++                auto world = coin->getParent()->convertToWorldSpace(coin->getPosition());
++                if (world.y >= anchor.y - 2.f) continue; // only coins below the stat lines matter
++                float scale = std::abs(coin->getScaleY());
++                // coins drop in from a bigger size (their background sprites already have the final size)
++                if (m_coinsToAnimate && m_coinsToAnimate->containsObject(coin)) scale = std::min(scale, 1.2f);
++                obstacleTop = std::max(obstacleTop, endScreenNodeTop(coin, scale));
++            }
++
++            // only ever move the lines further up, so they don't jump around while things animate in
++            if (obstacleTop > fields->m_fittedTop + 0.5f) {
++                fields->m_fittedTop = obstacleTop;
++                this->fitStatsAbove(obstacleTop);
 +            }
 +        }
 +
@@ -2871,6 +3016,10 @@ index 0000000..d6b84c8
 +                    statLines.push_back(label);
 +                }
 +                m_fields->m_spacing = spacing;
++                for (auto* line : statLines) {
++                    m_fields->m_baseY.push_back(line->getPositionY());
++                    m_fields->m_baseScale.push_back(line->getScale());
++                }
 +                return;
 +            }
 +
@@ -3428,10 +3577,10 @@ index 0000000..5b78657
 +}
 diff --git a/src/hacks/Level/ShadowMode.cpp b/src/hacks/Level/ShadowMode.cpp
 new file mode 100644
-index 0000000..559a45f
+index 0000000..0ffbfbd
 --- /dev/null
 +++ b/src/hacks/Level/ShadowMode.cpp
-@@ -0,0 +1,527 @@
+@@ -0,0 +1,584 @@
 +#include <modules/config/config.hpp>
 +#include <modules/gui/color.hpp>
 +#include <modules/gui/gui.hpp>
@@ -3455,6 +3604,9 @@ index 0000000..559a45f
 +    /// - option "Hide Decorations" (on by default): decoration objects are hidden, so levels that build
 +    ///   their background out of objects still get the plain background; hidden blocks and spikes that you
 +    ///   can still touch are shown
++    /// - blocks and spikes the level fades out (alpha triggers, see-through color channels, invisible
++    ///   blocks/spikes) or draws with additive blending are still drawn as solid silhouettes, as long as
++    ///   you can touch them
 +    /// - things with their own built-in colors (orbs, coins, pads, portals) keep their normal look
 +    /// - option "Black Icon": the player icon becomes a black silhouette too
 +    ///
@@ -3823,6 +3975,38 @@ index 0000000..559a45f
 +        }
 +    };
 +
++    /// Touchable blocks/spikes that must stay fully visible, whatever opacity the level gives them.
++    static bool shouldForceShadowVisible(GameObject* obj) {
++        if (obj->m_isGroupDisabled || obj->m_isDisabled) return false; // toggled off: not touchable
++        if (!isShadowGameplayObject(obj)) return false;
++        auto* pl = utils::get<PlayLayer>();
++        if (!pl) return false;
++        return obj != pl->m_player1 && obj != pl->m_player2;
++    }
++
++    /// Alpha triggers, color channel opacity and invisible blocks/spikes all fade objects through
++    /// setOpacity; a faded black silhouette would just disappear (what made some spikes and dual
++    /// sections invisible). Additive ("blending") color channels are the other way objects vanish: black
++    /// added onto the background adds nothing, so silhouettes are kept in the normal (non-additive) layers.
++    class $modify(ShadowModeVisibilityHook, GameObject) {
++        ADD_HOOKS_DELEGATE("level.shadowmode")
++
++        void setOpacity(unsigned char opacity) override {
++            if (opacity < 255 && shouldForceShadowVisible(this)) opacity = 255;
++            GameObject::setOpacity(opacity);
++        }
++
++        bool shouldBlendColor(GJSpriteColor* color, bool mainColor) {
++            if (shouldShadowObjectColor(this)) return false;
++            return GameObject::shouldBlendColor(color, mainColor);
++        }
++
++        cocos2d::CCNode* parentForZLayer(int zLayer, bool blending, int parentMode) {
++            if (blending && shouldShadowObjectColor(this)) blending = false;
++            return GameObject::parentForZLayer(zLayer, blending, parentMode);
++        }
++    };
++
 +    /// Same place Layout Mode hides decorations, so the game can't show them again.
 +    class $modify(ShadowModeGlowHook, GameObject) {
 +        ADD_HOOKS_DELEGATE("level.shadowmode")
@@ -3838,6 +4022,7 @@ index 0000000..559a45f
 +        struct Fields {
 +            // objects are owned by the level for the PlayLayer's whole lifetime
 +            std::vector<GameObject*> m_solids;        // blocks you can touch (filled solid black)
++            std::vector<GameObject*> m_gameplay;      // blocks, spikes, slopes and saws you can touch
 +            std::vector<GameObject*> m_shadowObjects; // everything that is drawn black
 +            ShadowFillNode* m_fill = nullptr;         // child of the object layer
 +            bool m_colorsForced = false;
@@ -3854,12 +4039,33 @@ index 0000000..559a45f
 +            if (hide) obj->m_isHide = true;
 +
 +            if (gameplay || deco) m_fields->m_shadowObjects.push_back(obj);
++            if (gameplay) m_fields->m_gameplay.push_back(obj);
 +            if (gameplay && obj->m_objectType == GameObjectType::Solid) m_fields->m_solids.push_back(obj);
 +        }
 +
 +        void onQuit() {
 +            disableShadowMode();
 +            PlayLayer::onQuit();
++        }
++
++        /// GD sets every loaded object's opacity and visibility here each frame (alpha triggers, invisible
++        /// blocks, enter effects...). Afterwards, touchable blocks and spikes on screen are made fully
++        /// visible again, including the inner sprite that some objects use for their detail color.
++        void updateVisibility(float dt) override {
++            PlayLayer::updateVisibility(dt);
++            if (!config::get<"level.shadowmode", bool>(false) || !m_objectLayer) return;
++
++            auto view = this->shadowViewRect();
++            for (auto* obj : m_fields->m_gameplay) {
++                if (!obj->getParent()) continue; // not loaded right now
++                if (!view.containsPoint(obj->getPosition())) continue;
++                if (!shouldForceShadowVisible(obj)) continue;
++
++                if (!obj->isVisible()) obj->setVisible(true);
++                if (obj->getOpacity() < 255) obj->setOpacity(255);
++                if (obj->m_colorSprite && obj->m_colorSprite->getOpacity() < 255)
++                    obj->m_colorSprite->setOpacity(255);
++            }
 +        }
 +
 +        /// Visible area of the screen in object-layer coordinates (plus a margin).
@@ -3930,7 +4136,7 @@ index 0000000..559a45f
 +            cocos2d::ccColor4F const black{0.f, 0.f, 0.f, 1.f};
 +            for (auto* obj : fields->m_solids) {
 +                if (!obj->getParent()) continue; // not loaded right now
-+                if (obj->m_isInvisible || obj->m_isInvisibleBlock || obj->m_isGroupDisabled || obj->m_isDisabled) continue;
++                if (obj->m_isGroupDisabled || obj->m_isDisabled || !obj->isVisible()) continue;
 +
 +                auto rect = obj->getObjectRect();
 +                if (!rect.intersectsRect(view)) continue;
@@ -4890,10 +5096,10 @@ index 0000000..09f9e7b
 +}
 diff --git a/src/modules/i18n/builtin-strings.cpp b/src/modules/i18n/builtin-strings.cpp
 new file mode 100644
-index 0000000..dab6f68
+index 0000000..27bed8a
 --- /dev/null
 +++ b/src/modules/i18n/builtin-strings.cpp
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,195 @@
 +// Built-in English strings for features added after the last translations sync.
 +// They are only used when the selected language (and its fallback) don't have the key.
 +// The same strings are in translations-en_US-additions.json, for merging into the translations repo.
@@ -4972,8 +5178,9 @@ index 0000000..dab6f68
 +            {"level.customstartpos.msg.cantplace", "Can't place a StartPos right now"},
 +            {"level.customstartpos.msg.switcherhint", "Turn on StartPos Switcher to switch between StartPos"},
 +            {"level.autodeafen", "Auto Deafen"},
-+            {"level.autodeafen.desc", "Presses your Discord deafen hotkey when you reach a set percentage, and again when the attempt ends (Windows only)."},
-+            {"level.autodeafen.percent", "Deafen At"},
++            {"level.autodeafen.desc", "Presses your Discord deafen hotkey when you reach the percentage set for the current level, and again when the attempt ends. Never triggers when playing from a StartPos (Windows only)."},
++            {"level.autodeafen.percent", "Deafen At (This Level)"},
++            {"level.autodeafen.percent.desc", "Saved separately for every level; new levels start at 0% (off). Open a level (e.g. from the pause menu) to set its percentage."},
 +            {"level.autodeafen.key", "Discord Deafen Hotkey"},
 +            {"level.autodeafen.practice", "Also In Practice Mode"},
 +            {"level.jumpmarkers", "Jump Markers"},
@@ -5152,10 +5359,10 @@ index 15e5e6f..20b754f 100644
      template<typename... Args>
 diff --git a/translations-en_US-additions.json b/translations-en_US-additions.json
 new file mode 100644
-index 0000000..6d94b63
+index 0000000..4d70715
 --- /dev/null
 +++ b/translations-en_US-additions.json
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,182 @@
 +{
 +    "global.ignoreesc": "Ignore ESC",
 +    "global.ignoreesc.desc": "Pressing Escape while playing a level does nothing (it still works in the pause menu and on the end screen).",
@@ -5226,8 +5433,9 @@ index 0000000..6d94b63
 +    "level.customstartpos.msg.cantplace": "Can't place a StartPos right now",
 +    "level.customstartpos.msg.switcherhint": "Turn on StartPos Switcher to switch between StartPos",
 +    "level.autodeafen": "Auto Deafen",
-+    "level.autodeafen.desc": "Presses your Discord deafen hotkey when you reach a set percentage, and again when the attempt ends (Windows only).",
-+    "level.autodeafen.percent": "Deafen At",
++    "level.autodeafen.desc": "Presses your Discord deafen hotkey when you reach the percentage set for the current level, and again when the attempt ends. Never triggers when playing from a StartPos (Windows only).",
++    "level.autodeafen.percent": "Deafen At (This Level)",
++    "level.autodeafen.percent.desc": "Saved separately for every level; new levels start at 0% (off). Open a level (e.g. from the pause menu) to set its percentage.",
 +    "level.autodeafen.key": "Discord Deafen Hotkey",
 +    "level.autodeafen.practice": "Also In Practice Mode",
 +    "level.jumpmarkers": "Jump Markers",
