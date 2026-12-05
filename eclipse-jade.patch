@@ -1,4 +1,4 @@
-From e4a54269e30597dee6d0c9fc75e472df0b1dfcd7 Mon Sep 17 00:00:00 2001
+From 3485ff8ea425e8740d08b2101968001299abf86d Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
@@ -22,18 +22,18 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Level/HideElements.cpp       | 190 +++++++++
  src/hacks/Level/NoEffects.cpp          | 167 ++++++++
  src/hacks/Level/PracticeTools.cpp      | 164 ++++++++
- src/hacks/Level/ShadowMode.cpp         | 388 ++++++++++++++++++
+ src/hacks/Level/ShadowMode.cpp         | 527 ++++++++++++++++++++++++
  src/hacks/Level/VisualOverlays.cpp     | 281 +++++++++++++
  src/hacks/Player/ClickSounds.cpp       | 171 ++++++++
  src/hacks/Player/InputMods.cpp         |  94 +++++
  src/hacks/Player/MovementMods.cpp      | 114 ++++++
  src/hacks/Player/Noclip.cpp            |  16 +
  src/hacks/Shortcuts/ExtraShortcuts.cpp | 136 +++++++
- src/modules/i18n/builtin-strings.cpp   | 168 ++++++++
+ src/modules/i18n/builtin-strings.cpp   | 170 ++++++++
  src/modules/i18n/translations.cpp      |  21 +
  src/modules/i18n/translations.hpp      |   5 +
- translations-en_US-additions.json      | 155 +++++++
- 29 files changed, 4053 insertions(+)
+ translations-en_US-additions.json      | 157 +++++++
+ 29 files changed, 4196 insertions(+)
  create mode 100644 JADE-LITE-PARITY.md
  create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
  create mode 100644 src/hacks/Creator/ZoomBypass.cpp
@@ -61,7 +61,7 @@ Subject: [PATCH] Add Jade Lite parity features
 
 diff --git a/JADE-LITE-PARITY.md b/JADE-LITE-PARITY.md
 new file mode 100644
-index 0000000..11adfb4
+index 0000000..ceb8486
 --- /dev/null
 +++ b/JADE-LITE-PARITY.md
 @@ -0,0 +1,202 @@
@@ -172,7 +172,7 @@ index 0000000..11adfb4
 +| Hide Background | **New** – Level › Hide Background |
 +| Hide Pause Button | **New** – Level › Hide Pause Button |
 +| Hide Practice Buttons | **New** – Level › Hide Practice Buttons |
-+| Shadow Mode | **New** – Level › Shadow Mode (black level; "Black Icon" option for the player) |
++| Shadow Mode | **New** – Level › Shadow Mode (black blocks and spikes on a plain background; "Hide Decorations" and "Black Icon" options) |
 +
 +## Labels
 +| Jade Lite | Eclipse |
@@ -2690,10 +2690,10 @@ index 0000000..5b78657
 +}
 diff --git a/src/hacks/Level/ShadowMode.cpp b/src/hacks/Level/ShadowMode.cpp
 new file mode 100644
-index 0000000..4e9eeae
+index 0000000..559a45f
 --- /dev/null
 +++ b/src/hacks/Level/ShadowMode.cpp
-@@ -0,0 +1,388 @@
+@@ -0,0 +1,527 @@
 +#include <modules/config/config.hpp>
 +#include <modules/gui/color.hpp>
 +#include <modules/gui/gui.hpp>
@@ -2701,6 +2701,7 @@ index 0000000..4e9eeae
 +#include <modules/gui/components/toggle.hpp>
 +#include <modules/hack/hack.hpp>
 +
++#include <Geode/modify/GameObject.hpp>
 +#include <Geode/modify/GJBaseGameLayer.hpp>
 +#include <Geode/modify/PlayLayer.hpp>
 +
@@ -2709,14 +2710,57 @@ index 0000000..4e9eeae
 +
 +namespace eclipse::hacks::Level {
 +    /// Shadow Mode:
-+    /// - the background, ground and middleground become one flat color (gray by default)
-+    /// - every block, spike, slope and decoration becomes a fully solid black silhouette
++    /// - the background becomes one flat color (gray by default), drawn by Shadow Mode itself so that
++    ///   nothing the level does with its colors can change it
++    /// - every block, spike, slope and saw becomes a fully solid black silhouette, whatever its color
++    ///   channel, color copy, pulse or HSV shift says
++    /// - option "Hide Decorations" (on by default): decoration objects are hidden, so levels that build
++    ///   their background out of objects still get the plain background; hidden blocks and spikes that you
++    ///   can still touch are shown
 +    /// - things with their own built-in colors (orbs, coins, pads, portals) keep their normal look
 +    /// - option "Black Icon": the player icon becomes a black silhouette too
 +    ///
-+    /// How: all level color channels except the scenery ones are forced to black, and the level's
-+    /// sprite batches are drawn with a shader that fills every black-tinted pixel completely
-+    /// (ignoring the see-through parts and fades in the textures) while drawing everything else normally.
++    /// How: the colors of block/spike objects are forced to black where GD applies them to the sprites,
++    /// and the level's sprite batches are drawn with a shader that fills every black-tinted pixel
++    /// completely (ignoring the see-through parts and fades in the textures) while drawing everything
++    /// else normally. A draw node behind all objects paints the background and fills the inside of blocks.
++
++    /* ---------- which objects are affected ---------- */
++
++    /// Blocks, spikes, slopes and saws: the objects that become black silhouettes.
++    static bool isShadowGameplayObject(GameObject* obj) {
++        if (obj->m_isNoTouch) return false; // no hitbox: it's decoration
++        switch (obj->m_objectType) {
++            case GameObjectType::Solid:
++            case GameObjectType::Hazard:
++            case GameObjectType::AnimatedHazard:
++            case GameObjectType::Slope:
++                return true;
++            default:
++                return false;
++        }
++    }
++
++    /// Pure decoration (no hitbox). The practice checkpoint (44) and a few special "decoration" objects stay.
++    static bool isShadowDecoration(GameObject* obj) {
++        if (obj->m_isNoTouch) return true;
++        if (obj->m_objectType != GameObjectType::Decoration) return false;
++        switch (obj->m_objectID) {
++            case 38: case 44: case 747: case 749:
++                return false;
++            default:
++                return true;
++        }
++    }
++
++    /// Everything that is drawn black (when it's shown at all).
++    static bool isShadowObject(GameObject* obj) {
++        return isShadowGameplayObject(obj) || isShadowDecoration(obj);
++    }
++
++    static bool shadowHidesDecorations() {
++        return config::get<"level.shadowmode.hidedeco", bool>(true);
++    }
 +
 +    constexpr char const* SHADOW_VERTEX_SHADER = R"(
 +attribute vec4 a_position;
@@ -2881,18 +2925,19 @@ index 0000000..4e9eeae
 +        }
 +    };
 +
-+    static void updateShadowFill(PlayLayer* pl, bool enabled);
++    static void updateShadowLevel(PlayLayer* pl, bool enabled);
 +
 +    static void disableShadowMode() {
 +        restoreShadowBatches();
 +        restoreShadowIcons();
-+        if (auto* pl = utils::get<PlayLayer>()) updateShadowFill(pl, false);
++        if (auto* pl = utils::get<PlayLayer>()) updateShadowLevel(pl, false);
 +    }
 +
 +    class $hack(ShadowMode) {
 +        void init() override {
 +            auto tab = gui::MenuTab::find("tab.level");
 +            config::setIfEmpty("level.shadowmode.icon", false);
++            config::setIfEmpty("level.shadowmode.hidedeco", true);
 +            config::setIfEmpty("level.shadowmode.bgcolor", gui::Color(0.44f, 0.44f, 0.44f, 1.f));
 +
 +            tab->addToggle("level.shadowmode")
@@ -2903,6 +2948,7 @@ index 0000000..4e9eeae
 +               })
 +               ->addOptions([](auto options) {
 +                   options->addColorComponent("level.shadowmode.bgcolor");
++                   options->addToggle("level.shadowmode.hidedeco")->setDescription();
 +                   options->addToggle("level.shadowmode.icon")
 +                          ->setDescription()
 +                          ->callback([](bool enabled) {
@@ -2923,7 +2969,7 @@ index 0000000..4e9eeae
 +            if (auto* program = shadowProgram())
 +                applyShadowShader(pl->m_objectLayer, program);
 +
-+            updateShadowFill(pl, true);
++            updateShadowLevel(pl, true);
 +
 +            if (config::get<"level.shadowmode.icon", bool>(false)) {
 +                // only the icon's sprites (the player node's children), never the PlayerObject itself
@@ -2992,16 +3038,85 @@ index 0000000..4e9eeae
 +        }
 +    };
 +
++    /// Prepares a level object when it's added while Shadow Mode is on.
++    static void prepareShadowObject(GameObject* obj, bool gameplay, bool hide) {
++        if (hide) {
++            obj->m_isHide = true;
++            return;
++        }
++        if (!gameplay && !isShadowDecoration(obj)) return; // orbs, pads, portals, coins... stay as they are
++
++        obj->m_hasNoGlow = true;
++        obj->m_baseUsesHSV = false;   // an HSV shift would turn black into gray
++        obj->m_detailUsesHSV = false;
++        if (gameplay) {
++            // blocks and spikes you can touch are always shown, even if the level hides them
++            obj->m_isHide = false;
++            obj->setOpacity(255);
++        }
++    }
++
++    /// Whether this object's sprites must be black right now.
++    static bool shouldShadowObjectColor(GameObject* obj) {
++        auto* pl = utils::get<PlayLayer>();
++        if (!pl) return false; // menus and the editor
++        if (obj == pl->m_player1 || obj == pl->m_player2) return false;
++        return isShadowObject(obj);
++    }
++
++    /// GD applies every color (channel, copy, pulse, HSV...) through these two functions.
++    class $modify(ShadowModeGOHook, GameObject) {
++        ADD_HOOKS_DELEGATE("level.shadowmode")
++
++        void setObjectColor(cocos2d::ccColor3B const& color) override {
++            if (shouldShadowObjectColor(this)) {
++                GameObject::setObjectColor(cocos2d::ccColor3B{0, 0, 0});
++                return;
++            }
++            GameObject::setObjectColor(color);
++        }
++
++        void setChildColor(cocos2d::ccColor3B const& color) override {
++            if (shouldShadowObjectColor(this)) {
++                GameObject::setChildColor(cocos2d::ccColor3B{0, 0, 0});
++                return;
++            }
++            GameObject::setChildColor(color);
++        }
++    };
++
++    /// Same place Layout Mode hides decorations, so the game can't show them again.
++    class $modify(ShadowModeGlowHook, GameObject) {
++        ADD_HOOKS_DELEGATE("level.shadowmode")
++
++        void addGlow(std::string frame) {
++            GameObject::addGlow(std::move(frame));
++            if (!utils::get<PlayLayer>()) return;
++            if (shadowHidesDecorations() && isShadowDecoration(this)) m_isHide = true;
++        }
++    };
++
 +    class $modify(ShadowModePLHook, PlayLayer) {
 +        struct Fields {
-+            std::vector<GameObject*> m_solids; // owned by the level for the PlayLayer's whole lifetime
-+            ShadowFillNode* m_fill = nullptr;  // child of the object layer
++            // objects are owned by the level for the PlayLayer's whole lifetime
++            std::vector<GameObject*> m_solids;        // blocks you can touch (filled solid black)
++            std::vector<GameObject*> m_shadowObjects; // everything that is drawn black
++            ShadowFillNode* m_fill = nullptr;         // child of the object layer
++            bool m_colorsForced = false;
 +        };
 +
 +        void addObject(GameObject* obj) {
++            bool shadow = config::get<"level.shadowmode", bool>(false);
++            bool deco = isShadowDecoration(obj);
++            bool gameplay = !deco && isShadowGameplayObject(obj);
++            bool hide = shadow && deco && shadowHidesDecorations();
++
++            if (shadow) prepareShadowObject(obj, gameplay, hide);
 +            PlayLayer::addObject(obj);
-+            if (obj->m_objectType == GameObjectType::Solid)
-+                m_fields->m_solids.push_back(obj);
++            if (hide) obj->m_isHide = true;
++
++            if (gameplay || deco) m_fields->m_shadowObjects.push_back(obj);
++            if (gameplay && obj->m_objectType == GameObjectType::Solid) m_fields->m_solids.push_back(obj);
 +        }
 +
 +        void onQuit() {
@@ -3028,32 +3143,56 @@ index 0000000..4e9eeae
 +            return {minX - margin, minY - margin, (maxX - minX) + margin * 2.f, (maxY - minY) + margin * 2.f};
 +        }
 +
-+        void drawShadowFill(bool enabled) {
++        /// When Shadow Mode is turned on in the middle of a level, recolor what's already there.
++        void forceShadowColors() {
++            auto fields = m_fields.self();
++            if (fields->m_colorsForced) return;
++            fields->m_colorsForced = true;
++
++            cocos2d::ccColor3B const black{0, 0, 0};
++            for (auto* obj : fields->m_shadowObjects) {
++                obj->setObjectColor(black);
++                if (obj->m_colorSprite) obj->setChildColor(black);
++            }
++        }
++
++        void drawShadowLevel(bool enabled) {
 +            auto fields = m_fields.self();
 +            if (!enabled) {
++                fields->m_colorsForced = false;
 +                if (fields->m_fill) fields->m_fill->clear();
 +                return;
 +            }
 +            if (!m_objectLayer) return;
 +
++            this->forceShadowColors();
++
 +            if (!fields->m_fill) {
 +                fields->m_fill = ShadowFillNode::create();
 +                if (!fields->m_fill) return;
 +                fields->m_fill->setID("shadow-mode-fill"_spr);
-+                m_objectLayer->addChild(fields->m_fill, -10000); // behind every object batch
++                m_objectLayer->addChild(fields->m_fill, -1000000); // behind every object batch
 +            }
 +
 +            auto* node = fields->m_fill;
 +            node->clear();
 +
 +            auto view = this->shadowViewRect();
-+            cocos2d::ccColor4F const black{0.f, 0.f, 0.f, 1.f};
 +
++            // 1. the plain background, covering the level's own background and middleground
++            auto bg = config::get<"level.shadowmode.bgcolor", gui::Color>(gui::Color(0.44f, 0.44f, 0.44f, 1.f));
++            cocos2d::ccColor4F const bgColor{bg.r, bg.g, bg.b, 1.f};
++            std::array<cocos2d::CCPoint, 4> screen = {
++                cocos2d::CCPoint{view.getMinX(), view.getMinY()}, cocos2d::CCPoint{view.getMaxX(), view.getMinY()},
++                cocos2d::CCPoint{view.getMaxX(), view.getMaxY()}, cocos2d::CCPoint{view.getMinX(), view.getMaxY()}
++            };
++            node->drawPolygon(screen.data(), 4, bgColor, 0.f, bgColor);
++
++            // 2. solid black inside every block you can touch (block textures have see-through middles)
++            cocos2d::ccColor4F const black{0.f, 0.f, 0.f, 1.f};
 +            for (auto* obj : fields->m_solids) {
-+                // only blocks that are actually being drawn right now
-+                if (!obj->getParent() || !obj->isVisible()) continue;
-+                if (obj->m_isHide || obj->m_isInvisible || obj->m_isInvisibleBlock || obj->m_isGroupDisabled || obj->m_isDisabled) continue;
-+                if (obj->getOpacity() < 20) continue;
++                if (!obj->getParent()) continue; // not loaded right now
++                if (obj->m_isInvisible || obj->m_isInvisibleBlock || obj->m_isGroupDisabled || obj->m_isDisabled) continue;
 +
 +                auto rect = obj->getObjectRect();
 +                if (!rect.intersectsRect(view)) continue;
@@ -3078,8 +3217,8 @@ index 0000000..4e9eeae
 +        }
 +    };
 +
-+    static void updateShadowFill(PlayLayer* pl, bool enabled) {
-+        if (pl) static_cast<ShadowModePLHook*>(pl)->drawShadowFill(enabled);
++    static void updateShadowLevel(PlayLayer* pl, bool enabled) {
++        if (pl) static_cast<ShadowModePLHook*>(pl)->drawShadowLevel(enabled);
 +    }
 +}
 diff --git a/src/hacks/Level/VisualOverlays.cpp b/src/hacks/Level/VisualOverlays.cpp
@@ -3951,10 +4090,10 @@ index 0000000..09f9e7b
 +}
 diff --git a/src/modules/i18n/builtin-strings.cpp b/src/modules/i18n/builtin-strings.cpp
 new file mode 100644
-index 0000000..7c4dff5
+index 0000000..335d61c
 --- /dev/null
 +++ b/src/modules/i18n/builtin-strings.cpp
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,170 @@
 +// Built-in English strings for features added after the last translations sync.
 +// They are only used when the selected language (and its fallback) don't have the key.
 +// The same strings are in translations-en_US-additions.json, for merging into the translations repo.
@@ -4035,8 +4174,10 @@ index 0000000..7c4dff5
 +            {"level.noorbrings", "No Orb Rings"},
 +            {"level.noorbrings.desc", "Removes the expanding ring effect when you hit or touch an orb."},
 +            {"level.shadowmode", "Shadow Mode"},
-+            {"level.shadowmode.desc", "Turns every block, spike and decoration into a solid black silhouette on a plain background. Orbs, coins, pads and portals keep their colors."},
++            {"level.shadowmode.desc", "Turns every block and spike into a solid black silhouette on a plain gray background. Orbs, coins, pads and portals keep their colors. Turn it on before opening the level."},
 +            {"level.shadowmode.bgcolor", "Background Color"},
++            {"level.shadowmode.hidedeco", "Hide Decorations"},
++            {"level.shadowmode.hidedeco.desc", "Hides decoration objects, so levels that build their background out of objects still get the plain background. Blocks and spikes the level hides but you can still touch are shown in black."},
 +            {"level.shadowmode.icon", "Black Icon"},
 +            {"level.shadowmode.icon.desc", "Makes your icon a black silhouette too."},
 +            {"level.endscreeninfo", "End Screen Info"},
@@ -4187,10 +4328,10 @@ index 15e5e6f..20b754f 100644
      template<typename... Args>
 diff --git a/translations-en_US-additions.json b/translations-en_US-additions.json
 new file mode 100644
-index 0000000..2766cc3
+index 0000000..ad08628
 --- /dev/null
 +++ b/translations-en_US-additions.json
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,157 @@
 +{
 +    "global.ignoreesc": "Ignore ESC",
 +    "global.ignoreesc.desc": "Pressing Escape while playing a level does nothing (it still works in the pause menu and on the end screen).",
@@ -4263,8 +4404,10 @@ index 0000000..2766cc3
 +    "level.noorbrings": "No Orb Rings",
 +    "level.noorbrings.desc": "Removes the expanding ring effect when you hit or touch an orb.",
 +    "level.shadowmode": "Shadow Mode",
-+    "level.shadowmode.desc": "Turns every block, spike and decoration into a solid black silhouette on a plain background. Orbs, coins, pads and portals keep their colors.",
++    "level.shadowmode.desc": "Turns every block and spike into a solid black silhouette on a plain gray background. Orbs, coins, pads and portals keep their colors. Turn it on before opening the level.",
 +    "level.shadowmode.bgcolor": "Background Color",
++    "level.shadowmode.hidedeco": "Hide Decorations",
++    "level.shadowmode.hidedeco.desc": "Hides decoration objects, so levels that build their background out of objects still get the plain background. Blocks and spikes the level hides but you can still touch are shown in black.",
 +    "level.shadowmode.icon": "Black Icon",
 +    "level.shadowmode.icon.desc": "Makes your icon a black silhouette too.",
 +    "level.endscreeninfo": "End Screen Info",
