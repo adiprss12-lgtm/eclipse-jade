@@ -1,4 +1,4 @@
-From 669e27aef791b4851375641accd2387216124be9 Mon Sep 17 00:00:00 2001
+From eb679d914a6b9fe32b93b53deb836a8fdb4ea7cc Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
@@ -2095,7 +2095,7 @@ index 0000000..72c6b18
 +}
 diff --git a/src/hacks/Level/AttemptReplays.cpp b/src/hacks/Level/AttemptReplays.cpp
 new file mode 100644
-index 0000000..1fc3ecf
+index 0000000..7874a69
 --- /dev/null
 +++ b/src/hacks/Level/AttemptReplays.cpp
 @@ -0,0 +1,657 @@
@@ -2574,7 +2574,7 @@ index 0000000..1fc3ecf
 +        static void arOpenFolder() {
 +            auto dir = replaysDir();
 +            if (!dir.exists()) (void) asp::fs::createDirAll(dir);
-+            geode::utils::file::arOpenFolder(dir);
++            geode::utils::file::openFolder(dir);
 +        }
 +
 +        class $hack(AttemptReplays) {
