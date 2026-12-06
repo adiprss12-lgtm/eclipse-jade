@@ -29,6 +29,7 @@ Most of Jade Lite's features already existed in Eclipse. The ones below are new 
 ### Level
 - **Shadow Mode:** every block and spike is a solid black silhouette on a plain background. Blocks and spikes the level fades or hides are still shown if you can touch them; decoration and anything without a hitbox is hidden. Options: background color, Hide Decorations, Black Icon.
 - **Custom StartPos:** place a StartPos anywhere in any level (with a button or keybind). It works with the StartPos Switcher, Start From % and respawning, and is saved per level.
+- **Attempt Replays:** records every normal-mode attempt as movement data (position and speed every physics tick, plus your clicks) instead of video, and plays it back in-game on the exact same path. **Auto Delete** keeps only attempts that reached a percentage you choose (default 50%) and the best few per level (default 10).
 - **Start From %:** starts the level from the nearest StartPos at or before a percentage.
 - **Disable Start Positions:** ignores all StartPos objects.
 - **Section Loop**

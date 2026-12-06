@@ -1,4 +1,4 @@
-From f16b712f1a87e1dd4ff66d7f404403f549c117d2 Mon Sep 17 00:00:00 2001
+From e0a7e58dac7745d322031a95a1e7e458f23c0cdf Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
@@ -6,25 +6,26 @@ Subject: [PATCH] Add Jade Lite parity features
 ---
  JADE-LITE-PARITY.md                    | 204 ++++++++
  LABELS.md                              |  10 +
- src/hacks/Creator/EditorAutoBackup.cpp | 136 ++++++
+ src/hacks/Creator/EditorAutoBackup.cpp | 136 +++++
  src/hacks/Creator/ZoomBypass.cpp       |  58 +++
- src/hacks/Global/CustomBackground.cpp  | 542 ++++++++++++++++++++++
- src/hacks/Global/FrameTiming.cpp       | 184 ++++++++
- src/hacks/Global/IgnoreEscape.cpp      |  54 +++
- src/hacks/Global/JadeUpdater.cpp       | 206 +++++++++
+ src/hacks/Global/CustomBackground.cpp  | 542 ++++++++++++++++++++
+ src/hacks/Global/FrameTiming.cpp       | 184 +++++++
+ src/hacks/Global/IgnoreEscape.cpp      |  54 ++
+ src/hacks/Global/JadeUpdater.cpp       | 206 ++++++++
  src/hacks/Global/Optimize.cpp          |  85 ++++
  src/hacks/Global/SaveBackups.cpp       | 127 +++++
  src/hacks/Global/WindowTweaks.cpp      |  92 ++++
- src/hacks/Labels/InputDisplay.cpp      | 135 ++++++
+ src/hacks/Labels/InputDisplay.cpp      | 135 +++++
  src/hacks/Labels/Labels.cpp            |   5 +
  src/hacks/Labels/SessionStats.cpp      |  86 ++++
- src/hacks/Level/AutoDeafen.cpp         | 214 +++++++++
- src/hacks/Level/CustomStartPos.cpp     | 616 +++++++++++++++++++++++++
- src/hacks/Level/EndScreenInfo.cpp      | 315 +++++++++++++
- src/hacks/Level/HideElements.cpp       | 190 ++++++++
+ src/hacks/Level/AttemptReplays.cpp     | 657 +++++++++++++++++++++++++
+ src/hacks/Level/AutoDeafen.cpp         | 214 ++++++++
+ src/hacks/Level/CustomStartPos.cpp     | 616 +++++++++++++++++++++++
+ src/hacks/Level/EndScreenInfo.cpp      | 315 ++++++++++++
+ src/hacks/Level/HideElements.cpp       | 190 +++++++
  src/hacks/Level/NoEffects.cpp          | 167 +++++++
- src/hacks/Level/PracticeTools.cpp      | 164 +++++++
- src/hacks/Level/ShadowMode.cpp         | 607 ++++++++++++++++++++++++
+ src/hacks/Level/PracticeTools.cpp      | 164 ++++++
+ src/hacks/Level/ShadowMode.cpp         | 607 +++++++++++++++++++++++
  src/hacks/Level/StartPosShared.hpp     |   9 +
  src/hacks/Level/StartPosSwitcher.cpp   |  14 +-
  src/hacks/Level/VisualOverlays.cpp     | 281 +++++++++++
@@ -32,12 +33,12 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Player/InputMods.cpp         |  94 ++++
  src/hacks/Player/MovementMods.cpp      | 114 +++++
  src/hacks/Player/Noclip.cpp            |  16 +
- src/hacks/Shortcuts/ExtraShortcuts.cpp | 136 ++++++
- src/modules/i18n/builtin-strings.cpp   | 204 ++++++++
+ src/hacks/Shortcuts/ExtraShortcuts.cpp | 136 +++++
+ src/modules/i18n/builtin-strings.cpp   | 230 +++++++++
  src/modules/i18n/translations.cpp      |  21 +
  src/modules/i18n/translations.hpp      |   5 +
- translations-en_US-additions.json      | 191 ++++++++
- 33 files changed, 5450 insertions(+), 3 deletions(-)
+ translations-en_US-additions.json      | 217 ++++++++
+ 34 files changed, 6159 insertions(+), 3 deletions(-)
  create mode 100644 JADE-LITE-PARITY.md
  create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
  create mode 100644 src/hacks/Creator/ZoomBypass.cpp
@@ -50,6 +51,7 @@ Subject: [PATCH] Add Jade Lite parity features
  create mode 100644 src/hacks/Global/WindowTweaks.cpp
  create mode 100644 src/hacks/Labels/InputDisplay.cpp
  create mode 100644 src/hacks/Labels/SessionStats.cpp
+ create mode 100644 src/hacks/Level/AttemptReplays.cpp
  create mode 100644 src/hacks/Level/AutoDeafen.cpp
  create mode 100644 src/hacks/Level/CustomStartPos.cpp
  create mode 100644 src/hacks/Level/EndScreenInfo.cpp
@@ -68,7 +70,7 @@ Subject: [PATCH] Add Jade Lite parity features
 
 diff --git a/JADE-LITE-PARITY.md b/JADE-LITE-PARITY.md
 new file mode 100644
-index 0000000..5f48b38
+index 0000000..6bec645
 --- /dev/null
 +++ b/JADE-LITE-PARITY.md
 @@ -0,0 +1,204 @@
@@ -127,7 +129,7 @@ index 0000000..5f48b38
 +| StartPos Switcher, Smart StartPos | Existing |
 +| Auto StartPos / Start From % | **New** – Level › Start From % (uses the nearest StartPos at/before the %) |
 +| Section Loop | **New** – Level › Section Loop |
-+| Last Death Replay | Not added (needs a full input/state replay system) |
++| Last Death Replay | **New** – Level › Attempt Replays (records every normal-mode attempt as movement + clicks and replays it in-game; Auto Delete keeps only attempts past a set % and the best N per level) |
 +| Frame Stepper | Existing |
 +| Pathfinder | Not added (an automated level solver; a project of its own) |
 +| Practice Music | Practice Music Sync (existing) |
@@ -2091,6 +2093,669 @@ index 0000000..72c6b18
 +        }
 +    };
 +}
+diff --git a/src/hacks/Level/AttemptReplays.cpp b/src/hacks/Level/AttemptReplays.cpp
+new file mode 100644
+index 0000000..9771737
+--- /dev/null
++++ b/src/hacks/Level/AttemptReplays.cpp
+@@ -0,0 +1,657 @@
++#include <asp/fs/fs.hpp>
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/button.hpp>
++#include <modules/gui/components/filesystem-combo.hpp>
++#include <modules/gui/components/input-float.hpp>
++#include <modules/gui/components/input-int.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/binding/PauseLayer.hpp>
++#include <Geode/binding/StartPosObject.hpp>
++#include <Geode/modify/GJBaseGameLayer.hpp>
++#include <Geode/modify/PlayLayer.hpp>
++#include <Geode/ui/Notification.hpp>
++#include <Geode/utils/file.hpp>
++
++#include <algorithm>
++#include <cctype>
++#include <cstring>
++#include <ctime>
++#include <map>
++#include <mutex>
++#include <span>
++#include <thread>
++
++#ifdef GEODE_IS_WINDOWS
++
++namespace eclipse::hacks::Level {
++    /// Attempt Replays: records every normal-mode attempt as movement data instead of video. Every physics
++    /// tick the player's position, vertical speed and rotation are stored, plus every click. Playing a replay
++    /// restarts the level from the same spot, feeds the clicks back in and puts the player exactly on the
++    /// recorded path each tick, so the level (triggers, camera, music) plays out like the original attempt.
++    ///
++    /// Auto Delete keeps only attempts that reached a set percentage, and at most N per level (the best ones).
++    namespace attempt_replays {
++        constexpr uint32_t FILE_MAGIC = 0x52504a45; // "EJPR" (little endian)
++        constexpr uint32_t FILE_VERSION = 1;
++
++        enum class Ending : uint8_t { Stopped = 0, Died = 1, Completed = 2 };
++
++        struct PlayerFrame {
++            float x = 0.f, y = 0.f, rotation = 0.f;
++            double yVelocity = 0.0;
++        };
++
++        struct Frame {
++            uint32_t tick = 0;
++            uint8_t dual = 0;
++            PlayerFrame p1, p2;
++        };
++
++        struct Input {
++            uint32_t tick = 0;
++            uint8_t button = 0;
++            uint8_t down = 0;
++            uint8_t player1 = 1;
++        };
++
++        struct Replay {
++            std::string levelKey;
++            std::string levelName;
++            uint8_t hasStartPos = 0;
++            float startX = 0.f, startY = 0.f;
++            double startPercent = 0.0;
++            double endPercent = 0.0;
++            Ending ending = Ending::Stopped;
++            std::vector<Frame> frames;
++            std::vector<Input> inputs;
++        };
++
++        /* ---------- file format ---------- */
++
++        class Writer {
++        public:
++            template <typename T>
++            void put(T const& value) {
++                static_assert(std::is_trivially_copyable_v<T>);
++                auto const* bytes = reinterpret_cast<uint8_t const*>(&value);
++                m_data.insert(m_data.end(), bytes, bytes + sizeof(T));
++            }
++            void putString(std::string const& str) {
++                put<uint32_t>(static_cast<uint32_t>(str.size()));
++                m_data.insert(m_data.end(), str.begin(), str.end());
++            }
++            std::vector<uint8_t> take() { return std::move(m_data); }
++        private:
++            std::vector<uint8_t> m_data;
++        };
++
++        class Reader {
++        public:
++            explicit Reader(std::span<uint8_t const> data) : m_data(data) {}
++            template <typename T>
++            bool get(T& out) {
++                static_assert(std::is_trivially_copyable_v<T>);
++                if (m_pos + sizeof(T) > m_data.size()) return false;
++                std::memcpy(&out, m_data.data() + m_pos, sizeof(T));
++                m_pos += sizeof(T);
++                return true;
++            }
++            bool getString(std::string& out) {
++                uint32_t size = 0;
++                if (!get(size) || size > 4096 || m_pos + size > m_data.size()) return false;
++                out.assign(reinterpret_cast<char const*>(m_data.data() + m_pos), size);
++                m_pos += size;
++                return true;
++            }
++        private:
++            std::span<uint8_t const> m_data;
++            size_t m_pos = 0;
++        };
++
++        static void writePlayer(Writer& w, PlayerFrame const& p) {
++            w.put(p.x); w.put(p.y); w.put(p.rotation); w.put(p.yVelocity);
++        }
++
++        static bool readPlayer(Reader& r, PlayerFrame& p) {
++            return r.get(p.x) && r.get(p.y) && r.get(p.rotation) && r.get(p.yVelocity);
++        }
++
++        static std::vector<uint8_t> serialize(Replay const& replay) {
++            Writer w;
++            w.put(FILE_MAGIC);
++            w.put(FILE_VERSION);
++            w.putString(replay.levelKey);
++            w.putString(replay.levelName);
++            w.put(replay.hasStartPos);
++            w.put(replay.startX);
++            w.put(replay.startY);
++            w.put(replay.startPercent);
++            w.put(replay.endPercent);
++            w.put(static_cast<uint8_t>(replay.ending));
++            w.put<uint32_t>(static_cast<uint32_t>(replay.frames.size()));
++            for (auto const& f : replay.frames) {
++                w.put(f.tick);
++                w.put(f.dual);
++                writePlayer(w, f.p1);
++                writePlayer(w, f.p2);
++            }
++            w.put<uint32_t>(static_cast<uint32_t>(replay.inputs.size()));
++            for (auto const& i : replay.inputs) {
++                w.put(i.tick); w.put(i.button); w.put(i.down); w.put(i.player1);
++            }
++            return w.take();
++        }
++
++        static geode::Result<Replay> deserialize(std::span<uint8_t const> data) {
++            Reader r(data);
++            uint32_t magic = 0, version = 0;
++            if (!r.get(magic) || magic != FILE_MAGIC) return geode::Err("not an attempt replay file");
++            if (!r.get(version) || version != FILE_VERSION) return geode::Err("unsupported replay version");
++
++            Replay replay;
++            uint8_t ending = 0;
++            uint32_t count = 0;
++            if (!r.getString(replay.levelKey) || !r.getString(replay.levelName) || !r.get(replay.hasStartPos)
++                || !r.get(replay.startX) || !r.get(replay.startY) || !r.get(replay.startPercent)
++                || !r.get(replay.endPercent) || !r.get(ending) || !r.get(count))
++                return geode::Err("the replay file is damaged");
++            replay.ending = static_cast<Ending>(ending);
++
++            if (count > 50'000'000) return geode::Err("the replay file is damaged");
++            replay.frames.resize(count);
++            for (auto& f : replay.frames) {
++                if (!r.get(f.tick) || !r.get(f.dual) || !readPlayer(r, f.p1) || !readPlayer(r, f.p2))
++                    return geode::Err("the replay file is damaged");
++            }
++
++            if (!r.get(count) || count > 50'000'000) return geode::Err("the replay file is damaged");
++            replay.inputs.resize(count);
++            for (auto& i : replay.inputs) {
++                if (!r.get(i.tick) || !r.get(i.button) || !r.get(i.down) || !r.get(i.player1))
++                    return geode::Err("the replay file is damaged");
++            }
++            return geode::Ok(std::move(replay));
++        }
++
++        /* ---------- files on disk ---------- */
++
++        static asp::fs::Path replaysDir() {
++            return geode::Mod::get()->getSaveDir() / "attempt-replays";
++        }
++
++        static std::string levelKey(GJGameLevel* level) {
++            if (!level) return {};
++            int id = level->m_levelID.value();
++            if (level->m_levelType == GJLevelType::Main) return fmt::format("main-{}", id);
++            if (level->m_levelType != GJLevelType::Editor && id > 0) return fmt::format("online-{}", id);
++            uint32_t hash = 2166136261u; // FNV-1a of the name, local levels have no ID
++            for (unsigned char c : std::string(level->m_levelName)) hash = (hash ^ c) * 16777619u;
++            return fmt::format("local-{:08x}", hash);
++        }
++
++        static std::string safeName(std::string const& name) {
++            std::string out;
++            for (unsigned char c : name) {
++                if (out.size() >= 40) break;
++                bool ok = std::isalnum(c) || c == ' ' || c == '_' || c == '(' || c == ')' || c == '\'' || c == '!';
++                out += ok ? static_cast<char>(c) : '_';
++            }
++            while (!out.empty() && out.back() == ' ') out.pop_back();
++            return out.empty() ? std::string("Level") : out;
++        }
++
++        /// "<level> - <percent>% - <date time>.ejr"
++        static std::string fileName(Replay const& replay) {
++            std::time_t now = std::time(nullptr);
++            std::tm tm{};
++            localtime_s(&tm, &now);
++            char stamp[32];
++            std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", &tm);
++            return fmt::format("{} - {:.2f}% - {}.ejr", safeName(replay.levelName), replay.endPercent, stamp);
++        }
++
++        struct FileInfo {
++            asp::fs::Path path;
++            std::string level;
++            double percent = 0.0;
++            std::string stamp;
++        };
++
++        /// Reads the level name and percentage back out of a file name made by fileName().
++        static std::optional<FileInfo> parseFileName(asp::fs::Path const& path) {
++            std::string stem(path.stem().value());
++            auto last = stem.rfind(" - ");
++            if (last == std::string::npos || last == 0) return std::nullopt;
++            auto middle = stem.rfind(" - ", last - 1);
++            if (middle == std::string::npos) return std::nullopt;
++
++            std::string percentText = stem.substr(middle + 3, last - middle - 3);
++            if (percentText.empty() || percentText.back() != '%') return std::nullopt;
++            percentText.pop_back();
++
++            FileInfo info;
++            info.path = path;
++            info.level = stem.substr(0, middle);
++            info.stamp = stem.substr(last + 3);
++            try {
++                info.percent = std::stod(percentText);
++            } catch (...) {
++                return std::nullopt;
++            }
++            return info;
++        }
++
++        static std::mutex s_fileMutex;
++
++        static bool autoDeleteOn() { return config::get<"level.attemptreplays.autodelete", bool>(true); }
++        static double keepFromPercent() { return config::get<"level.attemptreplays.keepfrom", float>(50.f); }
++        static int maxPerLevel() { return config::get<"level.attemptreplays.maxperlevel", int>(10); }
++
++        /// Auto Delete: removes replays below the "Keep From" percentage, and keeps only the best few per level.
++        /// Must be called with s_fileMutex held.
++        static void cleanUpLocked(double keepFrom, int maxCount) {
++            auto dir = replaysDir();
++            if (!dir.exists()) return;
++
++            auto iter = asp::fs::iterDir(dir);
++            if (!iter) return;
++
++            std::map<std::string, std::vector<FileInfo>> byLevel;
++            for (auto item : iter.unwrap()) {
++                if (!item) continue;
++                auto const& path = item.unwrap().path;
++                if (path.extension() != "ejr") continue;
++                auto info = parseFileName(path);
++                if (!info) continue;
++                byLevel[info->level].push_back(std::move(*info));
++            }
++
++            for (auto& [level, files] : byLevel) {
++                // best first; for the same percentage, newest first
++                std::ranges::sort(files, [](FileInfo const& a, FileInfo const& b) {
++                    if (a.percent != b.percent) return a.percent > b.percent;
++                    return a.stamp > b.stamp;
++                });
++                for (size_t i = 0; i < files.size(); ++i) {
++                    bool tooLow = files[i].percent + 1e-6 < keepFrom;
++                    bool tooMany = maxCount > 0 && i >= static_cast<size_t>(maxCount);
++                    if (!tooLow && !tooMany) continue;
++                    auto res = asp::fs::remove(files[i].path);
++                    if (!res) geode::log::warn("Attempt Replays: couldn't delete {}: {}", files[i].path, res.unwrapErr());
++                }
++            }
++        }
++
++        static void cleanUpInBackground() {
++            if (!autoDeleteOn()) return;
++            double keepFrom = keepFromPercent();
++            int maxCount = maxPerLevel();
++            std::thread([keepFrom, maxCount] {
++                std::lock_guard lock(s_fileMutex);
++                cleanUpLocked(keepFrom, maxCount);
++            }).detach();
++        }
++
++        /// Writes the replay on a background thread (big attempts are a few MB).
++        static void saveInBackground(Replay replay) {
++            bool autoDelete = autoDeleteOn();
++            double keepFrom = keepFromPercent();
++            int maxCount = maxPerLevel();
++            if (autoDelete && replay.endPercent + 1e-6 < keepFrom) return; // below Keep From: never kept
++
++            std::thread([replay = std::move(replay), autoDelete, keepFrom, maxCount] {
++                std::lock_guard lock(s_fileMutex);
++                auto dir = replaysDir();
++                if (!dir.exists()) {
++                    auto res = asp::fs::createDirAll(dir);
++                    if (!res) {
++                        geode::log::warn("Attempt Replays: couldn't create the folder: {}", res.unwrapErr());
++                        return;
++                    }
++                }
++                auto data = serialize(replay);
++                auto path = dir / fileName(replay);
++                auto res = geode::utils::file::writeBinarySafe(path, data);
++                if (!res) {
++                    geode::log::warn("Attempt Replays: couldn't save {}: {}", path, res.unwrapErr());
++                    return;
++                }
++                geode::log::info("Attempt Replays: saved {} ({} ticks, {} clicks)", path, replay.frames.size(), replay.inputs.size());
++                if (autoDelete) cleanUpLocked(keepFrom, maxCount);
++            }).detach();
++        }
++
++        /* ---------- state ---------- */
++
++        static bool s_recording = false;
++        static Replay s_record;
++
++        static bool s_playPending = false;  // a replay was picked; it starts at the next level reset
++        static bool s_playing = false;
++        static bool s_allowDeath = false;   // lets the replay's own death through
++        static bool s_injecting = false;    // our clicks, as opposed to the user's
++        static Replay s_play;
++        static size_t s_playFrame = 0;
++        static size_t s_playInput = 0;
++        static int64_t s_lastTick = -1;     // the tick last recorded / applied (GD can run a tick in two halves)
++
++        static void notify(std::string const& text, geode::NotificationIcon icon) {
++            geode::Notification::create(text, icon)->show();
++        }
++
++        static bool featureEnabled() { return config::get<"level.attemptreplays", bool>(false); }
++
++        static bool botActive() { return config::get<"bot.state", int>(0) != 0; }
++
++        static PlayerFrame capture(PlayerObject* player) {
++            PlayerFrame p;
++            p.x = player->m_position.x;
++            p.y = player->m_position.y;
++            p.rotation = player->getRotation();
++            p.yVelocity = player->m_yVelocity;
++            return p;
++        }
++
++        static void apply(PlayerObject* player, PlayerFrame const& p) {
++            cocos2d::CCPoint pos{p.x, p.y};
++            player->m_position = pos;
++            player->setPosition(pos);
++            player->m_yVelocity = p.yVelocity;
++            player->setRotation(p.rotation);
++        }
++
++        static void stopPlayback() {
++            s_playing = false;
++            s_playPending = false;
++            s_allowDeath = false;
++            s_play = Replay{};
++            s_playFrame = s_playInput = 0;
++            s_lastTick = -1;
++        }
++
++        /// Ends the attempt being recorded and keeps it (if Auto Delete allows).
++        static void finishRecording(PlayLayer* pl, Ending ending) {
++            if (!s_recording) return;
++            s_recording = false;
++            s_record.ending = ending;
++            s_record.endPercent = ending == Ending::Completed ? 100.0 : utils::getActualProgress(pl);
++            if (s_record.frames.size() >= 30) saveInBackground(std::move(s_record)); // ignore instant restarts
++            s_record = Replay{};
++        }
++
++        static void startRecording(PlayLayer* pl) {
++            s_recording = false;
++            s_record = Replay{};
++            if (!featureEnabled() || s_playing || botActive()) return;
++            // (no m_isTestMode check: GD sets it for every attempt that starts from a StartPos)
++            if (pl->m_isPracticeMode || pl->m_isPlatformer) return;
++            if (pl->m_checkpointArray && pl->m_checkpointArray->count() > 0) return;
++
++            s_record.levelKey = levelKey(pl->m_level);
++            s_record.levelName = pl->m_level ? std::string(pl->m_level->m_levelName) : std::string();
++            if (auto* sp = pl->m_startPosObject) {
++                s_record.hasStartPos = 1;
++                s_record.startX = sp->getPositionX();
++                s_record.startY = sp->getPositionY();
++            }
++            s_record.startPercent = utils::getActualProgress(pl);
++            s_record.frames.reserve(240 * 60);
++            s_lastTick = -1;
++            s_recording = true;
++        }
++
++        /// Loads the selected replay and restarts the level from the replay's starting point.
++        static void playSelected() {
++            auto* pl = utils::get<PlayLayer>();
++            if (!pl) return notify(i18n::get_("level.attemptreplays.msg.notinlevel"), geode::NotificationIcon::Warning);
++
++            auto path = config::get<asp::fs::Path>("level.attemptreplays.selected", asp::fs::Path());
++            if (path.empty() || !path.exists())
++                return notify(i18n::get_("level.attemptreplays.msg.noselection"), geode::NotificationIcon::Warning);
++
++            auto data = geode::utils::file::readBinary(path);
++            if (!data) return notify(i18n::format("level.attemptreplays.msg.loadfailed", data.unwrapErr()), geode::NotificationIcon::Error);
++            auto parsed = deserialize(data.unwrap());
++            if (!parsed) return notify(i18n::format("level.attemptreplays.msg.loadfailed", parsed.unwrapErr()), geode::NotificationIcon::Error);
++            auto replay = std::move(parsed).unwrap();
++
++            if (replay.levelKey != levelKey(pl->m_level))
++                return notify(i18n::format("level.attemptreplays.msg.otherlevel", replay.levelName), geode::NotificationIcon::Warning);
++            if (replay.frames.empty())
++                return notify(i18n::format("level.attemptreplays.msg.loadfailed", "it's empty"), geode::NotificationIcon::Error);
++
++            // the StartPos the attempt started from (if any)
++            StartPosObject* startPos = nullptr;
++            if (replay.hasStartPos) {
++                if (pl->m_startPosObjects) {
++                    for (auto* obj : geode::cocos::CCArrayExt<StartPosObject*>(pl->m_startPosObjects)) {
++                        if (std::abs(obj->getPositionX() - replay.startX) < 1.f && std::abs(obj->getPositionY() - replay.startY) < 1.f) {
++                            startPos = obj;
++                            break;
++                        }
++                    }
++                }
++                if (!startPos)
++                    return notify(i18n::format("level.attemptreplays.msg.nostartpos", fmt::format("{:.2f}", replay.startPercent)), geode::NotificationIcon::Warning);
++            }
++
++            stopPlayback();
++            s_play = std::move(replay);
++            s_playPending = true;
++
++            if (gui::Engine::get().isToggled()) gui::Engine::get().toggle(); // close the menu
++
++            if (pl->m_isPracticeMode) pl->togglePracticeMode(false);
++            if (pl->m_isPaused) {
++                if (auto* scene = utils::get<cocos2d::CCScene>()) {
++                    if (auto* pause = scene->getChildByType<PauseLayer>(0)) pause->onResume(nullptr);
++                }
++            }
++
++            pl->m_activatedCheckpoint = nullptr;
++            if (pl->m_startPosObject != startPos) pl->switchToStartPosObject(startPos);
++            if (s_playPending) pl->resetLevel(); // switching didn't restart the level (same StartPos)
++
++            notify(i18n::format("level.attemptreplays.msg.playing", fmt::format("{:.2f}", s_play.endPercent)), geode::NotificationIcon::None);
++        }
++
++        static void deleteSelected() {
++            auto path = config::get<asp::fs::Path>("level.attemptreplays.selected", asp::fs::Path());
++            if (path.empty() || !path.exists())
++                return notify(i18n::get_("level.attemptreplays.msg.noselection"), geode::NotificationIcon::Warning);
++            std::lock_guard lock(s_fileMutex);
++            auto res = asp::fs::remove(path);
++            if (!res) return notify(res.unwrapErr(), geode::NotificationIcon::Error);
++            config::set<std::string_view>("level.attemptreplays.selected", "");
++            notify(i18n::get_("level.attemptreplays.msg.deleted"), geode::NotificationIcon::Success);
++        }
++
++        static void openFolder() {
++            auto dir = replaysDir();
++            if (!dir.exists()) (void) asp::fs::createDirAll(dir);
++            geode::utils::file::openFolder(dir);
++        }
++
++        class $hack(AttemptReplays) {
++            void init() override {
++                config::setIfEmpty("level.attemptreplays", false);
++                config::setIfEmpty("level.attemptreplays.autodelete", true);
++                config::setIfEmpty("level.attemptreplays.keepfrom", 50.f);
++                config::setIfEmpty("level.attemptreplays.maxperlevel", 10);
++
++                auto tab = gui::MenuTab::find("tab.level");
++                tab->addToggle("level.attemptreplays")
++                   ->setDescription()
++                   ->handleKeybinds()
++                   ->addOptions([](auto options) {
++                       options->addFilesystemCombo("level.attemptreplays.list", "level.attemptreplays.selected", replaysDir());
++                       options->addButton("level.attemptreplays.play")
++                              ->setDescription()
++                              ->handleKeybinds()
++                              ->callback(playSelected);
++                       options->addButton("level.attemptreplays.stop")
++                              ->setDescription()
++                              ->callback([] {
++                                  if (s_playing || s_playPending) {
++                                      stopPlayback();
++                                      notify(i18n::get_("level.attemptreplays.msg.stopped"), geode::NotificationIcon::None);
++                                  }
++                              });
++                       options->addButton("level.attemptreplays.delete")->setDescription()->callback(deleteSelected);
++                       options->addButton("level.attemptreplays.folder")->setDescription()->callback(openFolder);
++                       options->addToggle("level.attemptreplays.autodelete")
++                              ->setDescription()
++                              ->callback([](bool enabled) { if (enabled) cleanUpInBackground(); });
++                       options->addInputFloat("level.attemptreplays.keepfrom", 0.f, 100.f, "%.0f%%")
++                              ->setDescription()
++                              ->callback([](float) { cleanUpInBackground(); });
++                       options->addInputInt("level.attemptreplays.maxperlevel", 0, 1000)
++                              ->setDescription("level.attemptreplays.maxperlevel.desc")
++                              ->callback([](int) { cleanUpInBackground(); });
++                   });
++
++                cleanUpInBackground(); // apply Auto Delete to what's already there
++            }
++
++            [[nodiscard]] bool isCheating() const override { return s_playing; }
++
++            [[nodiscard]] const char* getId() const override { return "Attempt Replays"; }
++        };
++
++        REGISTER_HACK(AttemptReplays)
++
++        class $modify(AttemptReplaysPLHook, PlayLayer) {
++            void resetLevel() override {
++                if (s_recording) finishRecording(this, Ending::Stopped); // restarted mid-attempt
++
++                PlayLayer::resetLevel();
++
++                if (s_playPending) {
++                    s_playPending = false;
++                    s_playing = true;
++                    s_allowDeath = false;
++                    s_playFrame = s_playInput = 0;
++                    s_lastTick = -1;
++                } else if (s_playing) {
++                    stopPlayback(); // the replay's attempt is over
++                }
++
++                startRecording(this);
++            }
++
++            void destroyPlayer(PlayerObject* player, GameObject* object) override {
++                if (s_playing && !s_allowDeath && object != m_anticheatSpike) return; // the path decides, not collisions
++
++                bool original = m_isTestMode;
++                if (s_playing) m_isTestMode = true; // a replay never counts as progress
++                PlayLayer::destroyPlayer(player, object);
++                m_isTestMode = original;
++
++                if (s_recording && player && player->m_isDead) finishRecording(this, Ending::Died);
++            }
++
++            void levelComplete() {
++                if (s_recording) finishRecording(this, Ending::Completed);
++
++                bool original = m_isTestMode;
++                if (s_playing) m_isTestMode = true;
++                PlayLayer::levelComplete();
++                m_isTestMode = original;
++                if (s_playing) stopPlayback();
++            }
++
++            void onQuit() {
++                if (s_recording) finishRecording(this, Ending::Stopped);
++                stopPlayback();
++                PlayLayer::onQuit();
++            }
++        };
++
++        class $modify(AttemptReplaysGJBGLHook, GJBaseGameLayer) {
++            bool isThePlayLayer() {
++                auto* pl = utils::get<PlayLayer>();
++                return pl && static_cast<GJBaseGameLayer*>(pl) == this;
++            }
++
++            /// Runs at the start of every physics tick: record the players, or put them on the recorded path.
++            void processCommands(float dt, bool isHalfTick, bool isLastTick) {
++                uint32_t tick = m_gameState.m_currentProgress;
++                if ((s_recording || s_playing) && static_cast<int64_t>(tick) != s_lastTick && this->isThePlayLayer()) {
++                    s_lastTick = tick;
++                    if (s_recording) {
++                        Frame frame;
++                        frame.tick = tick;
++                        frame.dual = m_gameState.m_isDualMode ? 1 : 0;
++                        if (m_player1) frame.p1 = capture(m_player1);
++                        if (m_player2 && frame.dual) frame.p2 = capture(m_player2);
++                        s_record.frames.push_back(frame);
++                    } else {
++                        auto const& frames = s_play.frames;
++                        while (s_playFrame < frames.size() && frames[s_playFrame].tick < tick) ++s_playFrame;
++
++                        if (s_playFrame < frames.size()) {
++                            auto const& frame = frames[s_playFrame];
++                            if (frame.tick == tick) {
++                                if (m_player1) apply(m_player1, frame.p1);
++                                if (m_player2 && frame.dual && m_gameState.m_isDualMode) apply(m_player2, frame.p2);
++                            }
++                        } else if (tick > frames.back().tick) {
++                            // the end of the recording
++                            auto ending = s_play.ending;
++                            auto* pl = utils::get<PlayLayer>();
++                            if (ending == Ending::Died && pl && m_player1 && !m_player1->m_isDead) {
++                                s_allowDeath = true;
++                                bool noclip = config::get<bool>("player.noclip", false);
++                                config::set("player.noclip", false);
++                                pl->destroyPlayer(m_player1, m_player1);
++                                config::set("player.noclip", noclip);
++                                s_allowDeath = false;
++                            } else if (ending != Ending::Died) {
++                                stopPlayback();
++                                notify(i18n::get_("level.attemptreplays.msg.finished"), geode::NotificationIcon::None);
++                            }
++                        }
++                    }
++                }
++
++                GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
++            }
++
++            /// The recorded clicks go in where GD handles queued clicks, on the same tick as when recorded.
++            void processQueuedButtons(float dt, bool clearInputQueue) {
++                if (s_playing && this->isThePlayLayer()) {
++                    uint32_t tick = m_gameState.m_currentProgress;
++                    auto const& inputs = s_play.inputs;
++                    s_injecting = true;
++                    while (s_playInput < inputs.size() && inputs[s_playInput].tick <= tick) {
++                        auto const& input = inputs[s_playInput++];
++                        this->handleButton(input.down != 0, input.button, input.player1 != 0);
++                    }
++                    s_injecting = false;
++                }
++                GJBaseGameLayer::processQueuedButtons(dt, clearInputQueue);
++            }
++
++            void handleButton(bool down, int button, bool isPlayer1) {
++                if (s_playing && !s_injecting && this->isThePlayLayer()) return; // you're watching, not playing
++
++                GJBaseGameLayer::handleButton(down, button, isPlayer1);
++
++                if (s_recording && this->isThePlayLayer()) {
++                    Input input;
++                    input.tick = m_gameState.m_currentProgress;
++                    input.button = static_cast<uint8_t>(button);
++                    input.down = down ? 1 : 0;
++                    input.player1 = isPlayer1 ? 1 : 0;
++                    s_record.inputs.push_back(input);
++                }
++            }
++        };
++    }
++}
++
++#endif
 diff --git a/src/hacks/Level/AutoDeafen.cpp b/src/hacks/Level/AutoDeafen.cpp
 new file mode 100644
 index 0000000..1fbb470
@@ -5337,10 +6002,10 @@ index 0000000..09f9e7b
 +}
 diff --git a/src/modules/i18n/builtin-strings.cpp b/src/modules/i18n/builtin-strings.cpp
 new file mode 100644
-index 0000000..63a5ae2
+index 0000000..3471825
 --- /dev/null
 +++ b/src/modules/i18n/builtin-strings.cpp
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,230 @@
 +// Built-in English strings for features added after the last translations sync.
 +// They are only used when the selected language (and its fallback) don't have the key.
 +// The same strings are in translations-en_US-additions.json, for merging into the translations repo.
@@ -5427,6 +6092,32 @@ index 0000000..63a5ae2
 +            {"level.customstartpos.msg.notinlevel", "Open a level first"},
 +            {"level.customstartpos.msg.cantplace", "Can't place a StartPos right now"},
 +            {"level.customstartpos.msg.switcherhint", "Turn on StartPos Switcher to switch between StartPos"},
++            {"level.attemptreplays", "Attempt Replays"},
++            {"level.attemptreplays.desc", "Records every normal-mode attempt as movement data (no video) so you can watch it again: the level replays with your exact path and clicks. Practice mode and platformer levels aren't recorded."},
++            {"level.attemptreplays.list", "Replays"},
++            {"level.attemptreplays.play", "Play Selected"},
++            {"level.attemptreplays.play.desc", "Restarts the level and plays the selected replay (open the level it belongs to first). Your clicks are ignored while it plays, and it never counts as progress."},
++            {"level.attemptreplays.stop", "Stop Replay"},
++            {"level.attemptreplays.stop.desc", "Stops the replay that's playing and gives you back control."},
++            {"level.attemptreplays.delete", "Delete Selected"},
++            {"level.attemptreplays.delete.desc", "Deletes the selected replay file."},
++            {"level.attemptreplays.folder", "Open Replays Folder"},
++            {"level.attemptreplays.folder.desc", "Opens the folder the replays are saved in."},
++            {"level.attemptreplays.autodelete", "Auto Delete"},
++            {"level.attemptreplays.autodelete.desc", "Only keeps replays of attempts that reached the Keep From percentage, and at most Max Per Level replays per level (the best ones). Also cleans up replays already saved."},
++            {"level.attemptreplays.keepfrom", "Keep From"},
++            {"level.attemptreplays.keepfrom.desc", "Attempts that end below this percentage are deleted automatically (when Auto Delete is on)."},
++            {"level.attemptreplays.maxperlevel", "Max Per Level"},
++            {"level.attemptreplays.maxperlevel.desc", "How many replays to keep for each level; the best ones stay. 0 = no limit."},
++            {"level.attemptreplays.msg.notinlevel", "Open the level first, then play its replay."},
++            {"level.attemptreplays.msg.noselection", "Select a replay first."},
++            {"level.attemptreplays.msg.loadfailed", "Couldn't load the replay: {0}"},
++            {"level.attemptreplays.msg.otherlevel", "That replay is for \"{0}\". Open that level to play it."},
++            {"level.attemptreplays.msg.nostartpos", "That replay started from a StartPos at {0}% that isn't in this level anymore."},
++            {"level.attemptreplays.msg.playing", "Playing replay ({0}%)"},
++            {"level.attemptreplays.msg.stopped", "Replay stopped."},
++            {"level.attemptreplays.msg.finished", "Replay finished."},
++            {"level.attemptreplays.msg.deleted", "Replay deleted."},
 +            {"level.autodeafen", "Auto Deafen"},
 +            {"level.autodeafen.desc", "Presses your Discord deafen hotkey when you reach the percentage set for the current level, and again when the attempt ends. Never triggers when playing from a StartPos (Windows only)."},
 +            {"level.autodeafen.percent", "Deafen At (This Level)"},
@@ -5609,10 +6300,10 @@ index 15e5e6f..20b754f 100644
      template<typename... Args>
 diff --git a/translations-en_US-additions.json b/translations-en_US-additions.json
 new file mode 100644
-index 0000000..1cfecac
+index 0000000..9260881
 --- /dev/null
 +++ b/translations-en_US-additions.json
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,217 @@
 +{
 +    "global.jadeupdate": "Auto Update",
 +    "global.jadeupdate.desc": "When the game starts, checks the eclipse-jade GitHub releases for a newer build and installs it; restart the game to use it (Windows only). Only works once the repository is public.",
@@ -5691,6 +6382,32 @@ index 0000000..1cfecac
 +    "level.customstartpos.msg.notinlevel": "Open a level first",
 +    "level.customstartpos.msg.cantplace": "Can't place a StartPos right now",
 +    "level.customstartpos.msg.switcherhint": "Turn on StartPos Switcher to switch between StartPos",
++    "level.attemptreplays": "Attempt Replays",
++    "level.attemptreplays.desc": "Records every normal-mode attempt as movement data (no video) so you can watch it again: the level replays with your exact path and clicks. Practice mode and platformer levels aren't recorded.",
++    "level.attemptreplays.list": "Replays",
++    "level.attemptreplays.play": "Play Selected",
++    "level.attemptreplays.play.desc": "Restarts the level and plays the selected replay (open the level it belongs to first). Your clicks are ignored while it plays, and it never counts as progress.",
++    "level.attemptreplays.stop": "Stop Replay",
++    "level.attemptreplays.stop.desc": "Stops the replay that's playing and gives you back control.",
++    "level.attemptreplays.delete": "Delete Selected",
++    "level.attemptreplays.delete.desc": "Deletes the selected replay file.",
++    "level.attemptreplays.folder": "Open Replays Folder",
++    "level.attemptreplays.folder.desc": "Opens the folder the replays are saved in.",
++    "level.attemptreplays.autodelete": "Auto Delete",
++    "level.attemptreplays.autodelete.desc": "Only keeps replays of attempts that reached the Keep From percentage, and at most Max Per Level replays per level (the best ones). Also cleans up replays already saved.",
++    "level.attemptreplays.keepfrom": "Keep From",
++    "level.attemptreplays.keepfrom.desc": "Attempts that end below this percentage are deleted automatically (when Auto Delete is on).",
++    "level.attemptreplays.maxperlevel": "Max Per Level",
++    "level.attemptreplays.maxperlevel.desc": "How many replays to keep for each level; the best ones stay. 0 = no limit.",
++    "level.attemptreplays.msg.notinlevel": "Open the level first, then play its replay.",
++    "level.attemptreplays.msg.noselection": "Select a replay first.",
++    "level.attemptreplays.msg.loadfailed": "Couldn't load the replay: {0}",
++    "level.attemptreplays.msg.otherlevel": "That replay is for \"{0}\". Open that level to play it.",
++    "level.attemptreplays.msg.nostartpos": "That replay started from a StartPos at {0}% that isn't in this level anymore.",
++    "level.attemptreplays.msg.playing": "Playing replay ({0}%)",
++    "level.attemptreplays.msg.stopped": "Replay stopped.",
++    "level.attemptreplays.msg.finished": "Replay finished.",
++    "level.attemptreplays.msg.deleted": "Replay deleted.",
 +    "level.autodeafen": "Auto Deafen",
 +    "level.autodeafen.desc": "Presses your Discord deafen hotkey when you reach the percentage set for the current level, and again when the attempt ends. Never triggers when playing from a StartPos (Windows only).",
 +    "level.autodeafen.percent": "Deafen At (This Level)",
