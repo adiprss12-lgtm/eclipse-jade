@@ -26,6 +26,9 @@ jobs:
           cd eclipse
           git checkout 439315c7c5 || echo "Commit not found, using latest Eclipse"
           git apply --whitespace=nowarn ../eclipse-jade.patch
+          # build number for Auto Update (releases are tagged build-<run number>)
+          echo "#pragma once" > src/jade-build-info.hpp
+          echo "#define JADE_BUILD_NUMBER ${{ github.run_number }}" >> src/jade-build-info.hpp
 
       - name: Build the mod
         id: build

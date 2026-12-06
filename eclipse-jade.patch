@@ -1,16 +1,17 @@
-From 47b7ab7f994880c8209f8b942bb1499f943bff2d Mon Sep 17 00:00:00 2001
+From f16b712f1a87e1dd4ff66d7f404403f549c117d2 Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
 
 ---
- JADE-LITE-PARITY.md                    | 203 ++++++++
+ JADE-LITE-PARITY.md                    | 204 ++++++++
  LABELS.md                              |  10 +
  src/hacks/Creator/EditorAutoBackup.cpp | 136 ++++++
  src/hacks/Creator/ZoomBypass.cpp       |  58 +++
  src/hacks/Global/CustomBackground.cpp  | 542 ++++++++++++++++++++++
  src/hacks/Global/FrameTiming.cpp       | 184 ++++++++
  src/hacks/Global/IgnoreEscape.cpp      |  54 +++
+ src/hacks/Global/JadeUpdater.cpp       | 206 +++++++++
  src/hacks/Global/Optimize.cpp          |  85 ++++
  src/hacks/Global/SaveBackups.cpp       | 127 +++++
  src/hacks/Global/WindowTweaks.cpp      |  92 ++++
@@ -32,17 +33,18 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Player/MovementMods.cpp      | 114 +++++
  src/hacks/Player/Noclip.cpp            |  16 +
  src/hacks/Shortcuts/ExtraShortcuts.cpp | 136 ++++++
- src/modules/i18n/builtin-strings.cpp   | 195 ++++++++
+ src/modules/i18n/builtin-strings.cpp   | 204 ++++++++
  src/modules/i18n/translations.cpp      |  21 +
  src/modules/i18n/translations.hpp      |   5 +
- translations-en_US-additions.json      | 182 ++++++++
- 32 files changed, 5225 insertions(+), 3 deletions(-)
+ translations-en_US-additions.json      | 191 ++++++++
+ 33 files changed, 5450 insertions(+), 3 deletions(-)
  create mode 100644 JADE-LITE-PARITY.md
  create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
  create mode 100644 src/hacks/Creator/ZoomBypass.cpp
  create mode 100644 src/hacks/Global/CustomBackground.cpp
  create mode 100644 src/hacks/Global/FrameTiming.cpp
  create mode 100644 src/hacks/Global/IgnoreEscape.cpp
+ create mode 100644 src/hacks/Global/JadeUpdater.cpp
  create mode 100644 src/hacks/Global/Optimize.cpp
  create mode 100644 src/hacks/Global/SaveBackups.cpp
  create mode 100644 src/hacks/Global/WindowTweaks.cpp
@@ -66,10 +68,10 @@ Subject: [PATCH] Add Jade Lite parity features
 
 diff --git a/JADE-LITE-PARITY.md b/JADE-LITE-PARITY.md
 new file mode 100644
-index 0000000..d19ff19
+index 0000000..5f48b38
 --- /dev/null
 +++ b/JADE-LITE-PARITY.md
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,204 @@
 +# Jade Lite → Eclipse feature parity
 +
 +Every feature in the Jade Lite menu, mapped to Eclipse. **New** = added in this change. Jade's own menu settings (Search, Interface Scale, Transparent Menu, Animations, Presets, Theme, Rules, Info, More) are left out because Eclipse has its own menu/interface tab.
@@ -105,6 +107,7 @@ index 0000000..d19ff19
 +| Random Seed | Existing |
 +| Hide Pause Menu | Existing |
 +| Ignore ESC | **New** – Global › Ignore ESC |
++| Auto Update | **New** – Global › Auto Update (Windows; installs newer `build-N` releases from the eclipse-jade GitHub repo, used after a restart; needs the repo to be public) |
 +| Hide Cursor | GD hides the cursor in levels by default (Show Cursor option) |
 +| Pause Countdown | Existing |
 +| Lock Cursor | Existing |
@@ -1305,6 +1308,218 @@ index 0000000..45fe485
 +        }).leak();
 +    }
 +}
+diff --git a/src/hacks/Global/JadeUpdater.cpp b/src/hacks/Global/JadeUpdater.cpp
+new file mode 100644
+index 0000000..c01de98
+--- /dev/null
++++ b/src/hacks/Global/JadeUpdater.cpp
+@@ -0,0 +1,206 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/button.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/loader/Loader.hpp>
++#include <Geode/loader/Mod.hpp>
++#include <Geode/modify/MenuLayer.hpp>
++#include <Geode/ui/Notification.hpp>
++#include <Geode/utils/web.hpp>
++
++#include <atomic>
++
++// CI writes the GitHub Actions run number into this header (release tags are "build-<run number>").
++// Local builds don't have it and never update themselves.
++#if __has_include(<jade-build-info.hpp>)
++#include <jade-build-info.hpp>
++#endif
++#ifndef JADE_BUILD_NUMBER
++#define JADE_BUILD_NUMBER 0
++#endif
++
++#ifdef GEODE_IS_WINDOWS // the releases only contain a Windows build
++
++namespace eclipse::hacks::Global {
++    /// Auto Update: on startup, checks the eclipse-jade GitHub releases for a newer build. If there is one,
++    /// its .geode file replaces this mod's file, and the new build is used after restarting the game.
++    /// (While the repository is private, GitHub answers "not found" and nothing happens.)
++    constexpr auto JADE_LATEST_RELEASE_URL = "https://api.github.com/repos/adiprss12-lgtm/eclipse-jade/releases/latest";
++    constexpr int JADE_CURRENT_BUILD = JADE_BUILD_NUMBER;
++
++    static std::atomic_bool s_jadeUpdateBusy = false;
++    static std::atomic_int s_jadeDownloadedBuild = 0;
++
++    struct JadeRelease {
++        int build = 0;
++        std::string url;
++    };
++
++    /// Shows a notification (from any thread). The text is looked up on the main thread.
++    static void jadeNotify(std::string key, std::string arg, geode::NotificationIcon icon) {
++        geode::queueInMainThread([key = std::move(key), arg = std::move(arg), icon] {
++            geode::Notification::create(i18n::format(key, arg), icon)->show();
++        });
++    }
++
++    /// "build-15" -> 15 (0 if the tag isn't one of ours)
++    static int jadeBuildFromTag(std::string_view tag) {
++        constexpr std::string_view prefix = "build-";
++        if (!tag.starts_with(prefix) || tag.size() == prefix.size() || tag.size() > prefix.size() + 8) return 0;
++        int build = 0;
++        for (char c : tag.substr(prefix.size())) {
++            if (c < '0' || c > '9') return 0;
++            build = build * 10 + (c - '0');
++        }
++        return build;
++    }
++
++    static geode::Result<JadeRelease> jadeParseRelease(matjson::Value const& json) {
++        GEODE_UNWRAP_INTO(auto tag, json["tag_name"].asString());
++        JadeRelease release;
++        release.build = jadeBuildFromTag(tag);
++        if (release.build <= 0) return geode::Err(fmt::format("unexpected release tag \"{}\"", tag));
++
++        GEODE_UNWRAP_INTO(auto assets, json["assets"].asArray());
++        for (auto const& asset : assets) {
++            auto name = asset["name"].asString().unwrapOr(std::string());
++            if (!name.ends_with(".geode")) continue;
++            GEODE_UNWRAP_INTO(auto url, asset["browser_download_url"].asString());
++            release.url = std::move(url);
++            return geode::Ok(std::move(release));
++        }
++        return geode::Err(fmt::format("release {} has no .geode file", tag));
++    }
++
++    static void jadeDownloadUpdate(JadeRelease release) {
++        using namespace geode::utils;
++        geode::log::info("Auto Update: downloading build {} from {}", release.build, release.url);
++
++        int build = release.build;
++        geode::async::spawn(
++            web::WebRequest()
++                .header("User-Agent", "eclipse-jade-updater")
++                .get(std::move(release.url)),
++            [build](web::WebResponse response) {
++                s_jadeUpdateBusy = false;
++                if (!response.ok()) {
++                    geode::log::warn("Auto Update: download failed ({}): {}", response.code(), response.errorMessage());
++                    jadeNotify("global.jadeupdate.msg.failed", std::to_string(build), geode::NotificationIcon::Error);
++                    return;
++                }
++
++                // a .geode file is a zip: make sure that's what we got before replacing anything
++                auto const& data = response.data();
++                if (data.size() < 1024 || data[0] != 'P' || data[1] != 'K') {
++                    geode::log::warn("Auto Update: downloaded file is not a .geode ({} bytes)", data.size());
++                    jadeNotify("global.jadeupdate.msg.failed", std::to_string(build), geode::NotificationIcon::Error);
++                    return;
++                }
++
++                auto path = geode::Mod::get()->getPackagePath();
++                auto res = response.into(path);
++                if (res.isErr()) {
++                    geode::log::warn("Auto Update: couldn't replace the mod file: {}", res.unwrapErr());
++                    jadeNotify("global.jadeupdate.msg.failed", std::to_string(build), geode::NotificationIcon::Error);
++                    return;
++                }
++
++                s_jadeDownloadedBuild = build;
++                geode::log::info("Auto Update: build {} installed, restart to use it", build);
++                jadeNotify("global.jadeupdate.msg.installed", std::to_string(build), geode::NotificationIcon::Success);
++            }
++        );
++    }
++
++    /// Looks for a newer release. `manual`: the user pressed the button, so always say what happened.
++    static void jadeCheckForUpdates(bool manual) {
++        if (JADE_CURRENT_BUILD <= 0) {
++            if (manual) jadeNotify("global.jadeupdate.msg.localbuild", "", geode::NotificationIcon::Warning);
++            return;
++        }
++        if (s_jadeUpdateBusy.exchange(true)) return; // already checking or downloading
++
++        using namespace geode::utils;
++        geode::async::spawn(
++            web::WebRequest()
++                .header("Accept", "application/vnd.github+json")
++                .header("User-Agent", "eclipse-jade-updater")
++                .get(JADE_LATEST_RELEASE_URL),
++            [manual](web::WebResponse response) {
++                if (!response.ok()) {
++                    s_jadeUpdateBusy = false;
++                    // 404 while the repository is private (or before the first release)
++                    geode::log::info("Auto Update: no release info ({})", response.code());
++                    if (manual) jadeNotify("global.jadeupdate.msg.unavailable", "", geode::NotificationIcon::Warning);
++                    return;
++                }
++
++                auto json = response.json();
++                if (json.isErr()) {
++                    s_jadeUpdateBusy = false;
++                    geode::log::warn("Auto Update: GitHub sent something that isn't JSON");
++                    if (manual) jadeNotify("global.jadeupdate.msg.unavailable", "", geode::NotificationIcon::Warning);
++                    return;
++                }
++
++                auto release = jadeParseRelease(json.unwrap());
++                if (release.isErr()) {
++                    s_jadeUpdateBusy = false;
++                    geode::log::warn("Auto Update: couldn't read the latest release: {}", release.unwrapErr());
++                    if (manual) jadeNotify("global.jadeupdate.msg.unavailable", "", geode::NotificationIcon::Warning);
++                    return;
++                }
++
++                auto latest = release.unwrap();
++                int installed = std::max(JADE_CURRENT_BUILD, s_jadeDownloadedBuild.load());
++                if (latest.build <= installed) {
++                    s_jadeUpdateBusy = false;
++                    geode::log::info("Auto Update: up to date (build {}, latest {})", installed, latest.build);
++                    if (manual) jadeNotify("global.jadeupdate.msg.uptodate", std::to_string(installed), geode::NotificationIcon::Success);
++                    return;
++                }
++
++                jadeDownloadUpdate(std::move(latest)); // clears the busy flag when done
++            }
++        );
++    }
++
++    class $hack(JadeAutoUpdate) {
++        void init() override {
++            config::setIfEmpty("global.jadeupdate", true);
++
++            auto tab = gui::MenuTab::find("tab.global");
++            tab->addToggle("global.jadeupdate")
++               ->setDescription()
++               ->addOptions([](auto options) {
++                   options->addButton("global.jadeupdate.check")
++                          ->setDescription()
++                          ->callback([] { jadeCheckForUpdates(true); });
++               });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Auto Update"; }
++    };
++
++    REGISTER_HACK(JadeAutoUpdate)
++
++    /// Checks once per game session, when the main menu first shows up.
++    class $modify(JadeAutoUpdateMLHook, MenuLayer) {
++        bool init() {
++            if (!MenuLayer::init()) return false;
++
++            static bool s_checked = false;
++            if (!s_checked) {
++                s_checked = true;
++                geode::log::info("Auto Update: this is build {}", JADE_CURRENT_BUILD);
++                if (config::get<"global.jadeupdate", bool>(true)) jadeCheckForUpdates(false);
++            }
++            return true;
++        }
++    };
++}
++
++#endif
 diff --git a/src/hacks/Global/Optimize.cpp b/src/hacks/Global/Optimize.cpp
 new file mode 100644
 index 0000000..8bc1a62
@@ -5122,10 +5337,10 @@ index 0000000..09f9e7b
 +}
 diff --git a/src/modules/i18n/builtin-strings.cpp b/src/modules/i18n/builtin-strings.cpp
 new file mode 100644
-index 0000000..029de75
+index 0000000..63a5ae2
 --- /dev/null
 +++ b/src/modules/i18n/builtin-strings.cpp
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,204 @@
 +// Built-in English strings for features added after the last translations sync.
 +// They are only used when the selected language (and its fallback) don't have the key.
 +// The same strings are in translations-en_US-additions.json, for merging into the translations repo.
@@ -5135,6 +5350,15 @@ index 0000000..029de75
 +namespace eclipse::i18n {
 +    $execute {
 +        static constexpr std::pair<std::string_view, std::string_view> STRINGS[] = {
++            {"global.jadeupdate", "Auto Update"},
++            {"global.jadeupdate.desc", "When the game starts, checks the eclipse-jade GitHub releases for a newer build and installs it; restart the game to use it (Windows only). Only works once the repository is public."},
++            {"global.jadeupdate.check", "Check for Updates"},
++            {"global.jadeupdate.check.desc", "Checks the eclipse-jade GitHub releases for a newer build right now."},
++            {"global.jadeupdate.msg.installed", "Eclipse Jade build {0} installed. Restart the game to use it."},
++            {"global.jadeupdate.msg.failed", "Couldn't install Eclipse Jade build {0}. Check the log for details."},
++            {"global.jadeupdate.msg.uptodate", "You're on the latest build ({0})."},
++            {"global.jadeupdate.msg.unavailable", "Couldn't check for updates (the repository may still be private)."},
++            {"global.jadeupdate.msg.localbuild", "This build wasn't made by GitHub Actions, so it can't update itself."},
 +            {"global.ignoreesc", "Ignore ESC"},
 +            {"global.ignoreesc.desc", "Pressing Escape while playing a level does nothing (it still works in the pause menu and on the end screen)."},
 +            {"global.lockdelta", "Lock Delta"},
@@ -5385,11 +5609,20 @@ index 15e5e6f..20b754f 100644
      template<typename... Args>
 diff --git a/translations-en_US-additions.json b/translations-en_US-additions.json
 new file mode 100644
-index 0000000..33aa60f
+index 0000000..1cfecac
 --- /dev/null
 +++ b/translations-en_US-additions.json
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,191 @@
 +{
++    "global.jadeupdate": "Auto Update",
++    "global.jadeupdate.desc": "When the game starts, checks the eclipse-jade GitHub releases for a newer build and installs it; restart the game to use it (Windows only). Only works once the repository is public.",
++    "global.jadeupdate.check": "Check for Updates",
++    "global.jadeupdate.check.desc": "Checks the eclipse-jade GitHub releases for a newer build right now.",
++    "global.jadeupdate.msg.installed": "Eclipse Jade build {0} installed. Restart the game to use it.",
++    "global.jadeupdate.msg.failed": "Couldn't install Eclipse Jade build {0}. Check the log for details.",
++    "global.jadeupdate.msg.uptodate": "You're on the latest build ({0}).",
++    "global.jadeupdate.msg.unavailable": "Couldn't check for updates (the repository may still be private).",
++    "global.jadeupdate.msg.localbuild": "This build wasn't made by GitHub Actions, so it can't update itself.",
 +    "global.ignoreesc": "Ignore ESC",
 +    "global.ignoreesc.desc": "Pressing Escape while playing a level does nothing (it still works in the pause menu and on the end screen).",
 +    "global.lockdelta": "Lock Delta",
