@@ -2,6 +2,8 @@ name: Build Eclipse with Jade features
 
 on:
   push:
+    paths-ignore:
+      - "README.md" # docs-only changes don't need a new build/release
   workflow_dispatch:
 
 jobs:
