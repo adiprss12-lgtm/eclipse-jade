@@ -1,4 +1,4 @@
-From e0a7e58dac7745d322031a95a1e7e458f23c0cdf Mon Sep 17 00:00:00 2001
+From 669e27aef791b4851375641accd2387216124be9 Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
@@ -2095,7 +2095,7 @@ index 0000000..72c6b18
 +}
 diff --git a/src/hacks/Level/AttemptReplays.cpp b/src/hacks/Level/AttemptReplays.cpp
 new file mode 100644
-index 0000000..9771737
+index 0000000..1fc3ecf
 --- /dev/null
 +++ b/src/hacks/Level/AttemptReplays.cpp
 @@ -0,0 +1,657 @@
@@ -2440,15 +2440,15 @@ index 0000000..9771737
 +        static size_t s_playInput = 0;
 +        static int64_t s_lastTick = -1;     // the tick last recorded / applied (GD can run a tick in two halves)
 +
-+        static void notify(std::string const& text, geode::NotificationIcon icon) {
++        static void arNotify(std::string const& text, geode::NotificationIcon icon) {
 +            geode::Notification::create(text, icon)->show();
 +        }
 +
-+        static bool featureEnabled() { return config::get<"level.attemptreplays", bool>(false); }
++        static bool arFeatureEnabled() { return config::get<"level.attemptreplays", bool>(false); }
 +
-+        static bool botActive() { return config::get<"bot.state", int>(0) != 0; }
++        static bool arBotActive() { return config::get<"bot.state", int>(0) != 0; }
 +
-+        static PlayerFrame capture(PlayerObject* player) {
++        static PlayerFrame arCapture(PlayerObject* player) {
 +            PlayerFrame p;
 +            p.x = player->m_position.x;
 +            p.y = player->m_position.y;
@@ -2457,7 +2457,7 @@ index 0000000..9771737
 +            return p;
 +        }
 +
-+        static void apply(PlayerObject* player, PlayerFrame const& p) {
++        static void arApply(PlayerObject* player, PlayerFrame const& p) {
 +            cocos2d::CCPoint pos{p.x, p.y};
 +            player->m_position = pos;
 +            player->setPosition(pos);
@@ -2465,7 +2465,7 @@ index 0000000..9771737
 +            player->setRotation(p.rotation);
 +        }
 +
-+        static void stopPlayback() {
++        static void arStopPlayback() {
 +            s_playing = false;
 +            s_playPending = false;
 +            s_allowDeath = false;
@@ -2475,7 +2475,7 @@ index 0000000..9771737
 +        }
 +
 +        /// Ends the attempt being recorded and keeps it (if Auto Delete allows).
-+        static void finishRecording(PlayLayer* pl, Ending ending) {
++        static void arFinishRecording(PlayLayer* pl, Ending ending) {
 +            if (!s_recording) return;
 +            s_recording = false;
 +            s_record.ending = ending;
@@ -2484,10 +2484,10 @@ index 0000000..9771737
 +            s_record = Replay{};
 +        }
 +
-+        static void startRecording(PlayLayer* pl) {
++        static void arStartRecording(PlayLayer* pl) {
 +            s_recording = false;
 +            s_record = Replay{};
-+            if (!featureEnabled() || s_playing || botActive()) return;
++            if (!arFeatureEnabled() || s_playing || arBotActive()) return;
 +            // (no m_isTestMode check: GD sets it for every attempt that starts from a StartPos)
 +            if (pl->m_isPracticeMode || pl->m_isPlatformer) return;
 +            if (pl->m_checkpointArray && pl->m_checkpointArray->count() > 0) return;
@@ -2506,24 +2506,24 @@ index 0000000..9771737
 +        }
 +
 +        /// Loads the selected replay and restarts the level from the replay's starting point.
-+        static void playSelected() {
++        static void arPlaySelected() {
 +            auto* pl = utils::get<PlayLayer>();
-+            if (!pl) return notify(i18n::get_("level.attemptreplays.msg.notinlevel"), geode::NotificationIcon::Warning);
++            if (!pl) return arNotify(i18n::get_("level.attemptreplays.msg.notinlevel"), geode::NotificationIcon::Warning);
 +
 +            auto path = config::get<asp::fs::Path>("level.attemptreplays.selected", asp::fs::Path());
 +            if (path.empty() || !path.exists())
-+                return notify(i18n::get_("level.attemptreplays.msg.noselection"), geode::NotificationIcon::Warning);
++                return arNotify(i18n::get_("level.attemptreplays.msg.noselection"), geode::NotificationIcon::Warning);
 +
 +            auto data = geode::utils::file::readBinary(path);
-+            if (!data) return notify(i18n::format("level.attemptreplays.msg.loadfailed", data.unwrapErr()), geode::NotificationIcon::Error);
++            if (!data) return arNotify(i18n::format("level.attemptreplays.msg.loadfailed", data.unwrapErr()), geode::NotificationIcon::Error);
 +            auto parsed = deserialize(data.unwrap());
-+            if (!parsed) return notify(i18n::format("level.attemptreplays.msg.loadfailed", parsed.unwrapErr()), geode::NotificationIcon::Error);
++            if (!parsed) return arNotify(i18n::format("level.attemptreplays.msg.loadfailed", parsed.unwrapErr()), geode::NotificationIcon::Error);
 +            auto replay = std::move(parsed).unwrap();
 +
 +            if (replay.levelKey != levelKey(pl->m_level))
-+                return notify(i18n::format("level.attemptreplays.msg.otherlevel", replay.levelName), geode::NotificationIcon::Warning);
++                return arNotify(i18n::format("level.attemptreplays.msg.otherlevel", replay.levelName), geode::NotificationIcon::Warning);
 +            if (replay.frames.empty())
-+                return notify(i18n::format("level.attemptreplays.msg.loadfailed", "it's empty"), geode::NotificationIcon::Error);
++                return arNotify(i18n::format("level.attemptreplays.msg.loadfailed", "it's empty"), geode::NotificationIcon::Error);
 +
 +            // the StartPos the attempt started from (if any)
 +            StartPosObject* startPos = nullptr;
@@ -2537,10 +2537,10 @@ index 0000000..9771737
 +                    }
 +                }
 +                if (!startPos)
-+                    return notify(i18n::format("level.attemptreplays.msg.nostartpos", fmt::format("{:.2f}", replay.startPercent)), geode::NotificationIcon::Warning);
++                    return arNotify(i18n::format("level.attemptreplays.msg.nostartpos", fmt::format("{:.2f}", replay.startPercent)), geode::NotificationIcon::Warning);
 +            }
 +
-+            stopPlayback();
++            arStopPlayback();
 +            s_play = std::move(replay);
 +            s_playPending = true;
 +
@@ -2557,24 +2557,24 @@ index 0000000..9771737
 +            if (pl->m_startPosObject != startPos) pl->switchToStartPosObject(startPos);
 +            if (s_playPending) pl->resetLevel(); // switching didn't restart the level (same StartPos)
 +
-+            notify(i18n::format("level.attemptreplays.msg.playing", fmt::format("{:.2f}", s_play.endPercent)), geode::NotificationIcon::None);
++            arNotify(i18n::format("level.attemptreplays.msg.playing", fmt::format("{:.2f}", s_play.endPercent)), geode::NotificationIcon::None);
 +        }
 +
-+        static void deleteSelected() {
++        static void arDeleteSelected() {
 +            auto path = config::get<asp::fs::Path>("level.attemptreplays.selected", asp::fs::Path());
 +            if (path.empty() || !path.exists())
-+                return notify(i18n::get_("level.attemptreplays.msg.noselection"), geode::NotificationIcon::Warning);
++                return arNotify(i18n::get_("level.attemptreplays.msg.noselection"), geode::NotificationIcon::Warning);
 +            std::lock_guard lock(s_fileMutex);
 +            auto res = asp::fs::remove(path);
-+            if (!res) return notify(res.unwrapErr(), geode::NotificationIcon::Error);
++            if (!res) return arNotify(res.unwrapErr(), geode::NotificationIcon::Error);
 +            config::set<std::string_view>("level.attemptreplays.selected", "");
-+            notify(i18n::get_("level.attemptreplays.msg.deleted"), geode::NotificationIcon::Success);
++            arNotify(i18n::get_("level.attemptreplays.msg.deleted"), geode::NotificationIcon::Success);
 +        }
 +
-+        static void openFolder() {
++        static void arOpenFolder() {
 +            auto dir = replaysDir();
 +            if (!dir.exists()) (void) asp::fs::createDirAll(dir);
-+            geode::utils::file::openFolder(dir);
++            geode::utils::file::arOpenFolder(dir);
 +        }
 +
 +        class $hack(AttemptReplays) {
@@ -2593,17 +2593,17 @@ index 0000000..9771737
 +                       options->addButton("level.attemptreplays.play")
 +                              ->setDescription()
 +                              ->handleKeybinds()
-+                              ->callback(playSelected);
++                              ->callback(arPlaySelected);
 +                       options->addButton("level.attemptreplays.stop")
 +                              ->setDescription()
 +                              ->callback([] {
 +                                  if (s_playing || s_playPending) {
-+                                      stopPlayback();
-+                                      notify(i18n::get_("level.attemptreplays.msg.stopped"), geode::NotificationIcon::None);
++                                      arStopPlayback();
++                                      arNotify(i18n::get_("level.attemptreplays.msg.stopped"), geode::NotificationIcon::None);
 +                                  }
 +                              });
-+                       options->addButton("level.attemptreplays.delete")->setDescription()->callback(deleteSelected);
-+                       options->addButton("level.attemptreplays.folder")->setDescription()->callback(openFolder);
++                       options->addButton("level.attemptreplays.delete")->setDescription()->callback(arDeleteSelected);
++                       options->addButton("level.attemptreplays.folder")->setDescription()->callback(arOpenFolder);
 +                       options->addToggle("level.attemptreplays.autodelete")
 +                              ->setDescription()
 +                              ->callback([](bool enabled) { if (enabled) cleanUpInBackground(); });
@@ -2627,7 +2627,7 @@ index 0000000..9771737
 +
 +        class $modify(AttemptReplaysPLHook, PlayLayer) {
 +            void resetLevel() override {
-+                if (s_recording) finishRecording(this, Ending::Stopped); // restarted mid-attempt
++                if (s_recording) arFinishRecording(this, Ending::Stopped); // restarted mid-attempt
 +
 +                PlayLayer::resetLevel();
 +
@@ -2638,10 +2638,10 @@ index 0000000..9771737
 +                    s_playFrame = s_playInput = 0;
 +                    s_lastTick = -1;
 +                } else if (s_playing) {
-+                    stopPlayback(); // the replay's attempt is over
++                    arStopPlayback(); // the replay's attempt is over
 +                }
 +
-+                startRecording(this);
++                arStartRecording(this);
 +            }
 +
 +            void destroyPlayer(PlayerObject* player, GameObject* object) override {
@@ -2652,28 +2652,28 @@ index 0000000..9771737
 +                PlayLayer::destroyPlayer(player, object);
 +                m_isTestMode = original;
 +
-+                if (s_recording && player && player->m_isDead) finishRecording(this, Ending::Died);
++                if (s_recording && player && player->m_isDead) arFinishRecording(this, Ending::Died);
 +            }
 +
 +            void levelComplete() {
-+                if (s_recording) finishRecording(this, Ending::Completed);
++                if (s_recording) arFinishRecording(this, Ending::Completed);
 +
 +                bool original = m_isTestMode;
 +                if (s_playing) m_isTestMode = true;
 +                PlayLayer::levelComplete();
 +                m_isTestMode = original;
-+                if (s_playing) stopPlayback();
++                if (s_playing) arStopPlayback();
 +            }
 +
 +            void onQuit() {
-+                if (s_recording) finishRecording(this, Ending::Stopped);
-+                stopPlayback();
++                if (s_recording) arFinishRecording(this, Ending::Stopped);
++                arStopPlayback();
 +                PlayLayer::onQuit();
 +            }
 +        };
 +
 +        class $modify(AttemptReplaysGJBGLHook, GJBaseGameLayer) {
-+            bool isThePlayLayer() {
++            bool arIsThePlayLayer() {
 +                auto* pl = utils::get<PlayLayer>();
 +                return pl && static_cast<GJBaseGameLayer*>(pl) == this;
 +            }
@@ -2681,14 +2681,14 @@ index 0000000..9771737
 +            /// Runs at the start of every physics tick: record the players, or put them on the recorded path.
 +            void processCommands(float dt, bool isHalfTick, bool isLastTick) {
 +                uint32_t tick = m_gameState.m_currentProgress;
-+                if ((s_recording || s_playing) && static_cast<int64_t>(tick) != s_lastTick && this->isThePlayLayer()) {
++                if ((s_recording || s_playing) && static_cast<int64_t>(tick) != s_lastTick && this->arIsThePlayLayer()) {
 +                    s_lastTick = tick;
 +                    if (s_recording) {
 +                        Frame frame;
 +                        frame.tick = tick;
 +                        frame.dual = m_gameState.m_isDualMode ? 1 : 0;
-+                        if (m_player1) frame.p1 = capture(m_player1);
-+                        if (m_player2 && frame.dual) frame.p2 = capture(m_player2);
++                        if (m_player1) frame.p1 = arCapture(m_player1);
++                        if (m_player2 && frame.dual) frame.p2 = arCapture(m_player2);
 +                        s_record.frames.push_back(frame);
 +                    } else {
 +                        auto const& frames = s_play.frames;
@@ -2697,8 +2697,8 @@ index 0000000..9771737
 +                        if (s_playFrame < frames.size()) {
 +                            auto const& frame = frames[s_playFrame];
 +                            if (frame.tick == tick) {
-+                                if (m_player1) apply(m_player1, frame.p1);
-+                                if (m_player2 && frame.dual && m_gameState.m_isDualMode) apply(m_player2, frame.p2);
++                                if (m_player1) arApply(m_player1, frame.p1);
++                                if (m_player2 && frame.dual && m_gameState.m_isDualMode) arApply(m_player2, frame.p2);
 +                            }
 +                        } else if (tick > frames.back().tick) {
 +                            // the end of the recording
@@ -2712,8 +2712,8 @@ index 0000000..9771737
 +                                config::set("player.noclip", noclip);
 +                                s_allowDeath = false;
 +                            } else if (ending != Ending::Died) {
-+                                stopPlayback();
-+                                notify(i18n::get_("level.attemptreplays.msg.finished"), geode::NotificationIcon::None);
++                                arStopPlayback();
++                                arNotify(i18n::get_("level.attemptreplays.msg.finished"), geode::NotificationIcon::None);
 +                            }
 +                        }
 +                    }
@@ -2724,7 +2724,7 @@ index 0000000..9771737
 +
 +            /// The recorded clicks go in where GD handles queued clicks, on the same tick as when recorded.
 +            void processQueuedButtons(float dt, bool clearInputQueue) {
-+                if (s_playing && this->isThePlayLayer()) {
++                if (s_playing && this->arIsThePlayLayer()) {
 +                    uint32_t tick = m_gameState.m_currentProgress;
 +                    auto const& inputs = s_play.inputs;
 +                    s_injecting = true;
@@ -2738,11 +2738,11 @@ index 0000000..9771737
 +            }
 +
 +            void handleButton(bool down, int button, bool isPlayer1) {
-+                if (s_playing && !s_injecting && this->isThePlayLayer()) return; // you're watching, not playing
++                if (s_playing && !s_injecting && this->arIsThePlayLayer()) return; // you're watching, not playing
 +
 +                GJBaseGameLayer::handleButton(down, button, isPlayer1);
 +
-+                if (s_recording && this->isThePlayLayer()) {
++                if (s_recording && this->arIsThePlayLayer()) {
 +                    Input input;
 +                    input.tick = m_gameState.m_currentProgress;
 +                    input.button = static_cast<uint8_t>(button);
