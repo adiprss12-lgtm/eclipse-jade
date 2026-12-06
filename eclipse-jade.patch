@@ -1,4 +1,4 @@
-From 3cb12417bd0598d046d8719155479f1ce14ff81d Mon Sep 17 00:00:00 2001
+From 47b7ab7f994880c8209f8b942bb1499f943bff2d Mon Sep 17 00:00:00 2001
 From: claude <a@b>
 Date: Fri, 4 Dec 2026 23:14:47 +0200
 Subject: [PATCH] Add Jade Lite parity features
@@ -23,7 +23,7 @@ Subject: [PATCH] Add Jade Lite parity features
  src/hacks/Level/HideElements.cpp       | 190 ++++++++
  src/hacks/Level/NoEffects.cpp          | 167 +++++++
  src/hacks/Level/PracticeTools.cpp      | 164 +++++++
- src/hacks/Level/ShadowMode.cpp         | 584 +++++++++++++++++++++++
+ src/hacks/Level/ShadowMode.cpp         | 607 ++++++++++++++++++++++++
  src/hacks/Level/StartPosShared.hpp     |   9 +
  src/hacks/Level/StartPosSwitcher.cpp   |  14 +-
  src/hacks/Level/VisualOverlays.cpp     | 281 +++++++++++
@@ -36,7 +36,7 @@ Subject: [PATCH] Add Jade Lite parity features
  src/modules/i18n/translations.cpp      |  21 +
  src/modules/i18n/translations.hpp      |   5 +
  translations-en_US-additions.json      | 182 ++++++++
- 32 files changed, 5202 insertions(+), 3 deletions(-)
+ 32 files changed, 5225 insertions(+), 3 deletions(-)
  create mode 100644 JADE-LITE-PARITY.md
  create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
  create mode 100644 src/hacks/Creator/ZoomBypass.cpp
@@ -3580,10 +3580,10 @@ index 0000000..5b78657
 +}
 diff --git a/src/hacks/Level/ShadowMode.cpp b/src/hacks/Level/ShadowMode.cpp
 new file mode 100644
-index 0000000..0ffbfbd
+index 0000000..c71d2be
 --- /dev/null
 +++ b/src/hacks/Level/ShadowMode.cpp
-@@ -0,0 +1,584 @@
+@@ -0,0 +1,607 @@
 +#include <modules/config/config.hpp>
 +#include <modules/gui/color.hpp>
 +#include <modules/gui/gui.hpp>
@@ -3605,8 +3605,8 @@ index 0000000..0ffbfbd
 +    /// - every block, spike, slope and saw becomes a fully solid black silhouette, whatever its color
 +    ///   channel, color copy, pulse or HSV shift says
 +    /// - option "Hide Decorations" (on by default): decoration objects are hidden, so levels that build
-+    ///   their background out of objects still get the plain background; hidden blocks and spikes that you
-+    ///   can still touch are shown
++    ///   their background out of objects still get the plain background (blocks and spikes without a
++    ///   hitbox count as decoration); hidden blocks and spikes that you can still touch are shown
 +    /// - blocks and spikes the level fades out (alpha triggers, see-through color channels, invisible
 +    ///   blocks/spikes) or draws with additive blending are still drawn as solid silhouettes, as long as
 +    ///   you can touch them
@@ -3632,6 +3632,20 @@ index 0000000..0ffbfbd
 +            default:
 +                return false;
 +        }
++    }
++
++    /// Whether a block/spike/slope/saw really has a hitbox right now (same idea as Show Hitboxes): some
++    /// objects of those types are pure decoration with an empty hitbox. Leaves GD's cached rect untouched.
++    static bool shadowHasHitbox(GameObject* obj) {
++        if (obj->m_objectType == GameObjectType::Hazard || obj->m_objectType == GameObjectType::AnimatedHazard) {
++            if (std::max(obj->m_scaleX, obj->m_scaleY) * obj->m_objectRadius > 0.f) return true; // saws
++        }
++        auto isObjectRectDirty = obj->m_isObjectRectDirty;
++        auto boxOffsetCalculated = obj->m_boxOffsetCalculated;
++        auto rect = obj->getObjectRect();
++        obj->m_isObjectRectDirty = isObjectRectDirty;
++        obj->m_boxOffsetCalculated = boxOffsetCalculated;
++        return rect.size.width > 0.5f && rect.size.height > 0.5f;
 +    }
 +
 +    /// Pure decoration (no hitbox). The practice checkpoint (44) and a few special "decoration" objects stay.
@@ -3979,8 +3993,11 @@ index 0000000..0ffbfbd
 +    };
 +
 +    /// Touchable blocks/spikes that must stay fully visible, whatever opacity the level gives them.
++    /// Only objects Show Hitboxes would draw a hitbox for: switched on (not toggled off or deactivated)
++    /// and not passable. Anything the game hides for other reasons is left alone.
 +    static bool shouldForceShadowVisible(GameObject* obj) {
-+        if (obj->m_isGroupDisabled || obj->m_isDisabled) return false; // toggled off: not touchable
++        if (obj->m_isGroupDisabled || obj->m_isDisabled || !obj->m_isActivated) return false;
++        if (obj->m_isPassable) return false; // you go straight through it
 +        if (!isShadowGameplayObject(obj)) return false;
 +        auto* pl = utils::get<PlayLayer>();
 +        if (!pl) return false;
@@ -4059,9 +4076,15 @@ index 0000000..0ffbfbd
 +            if (!config::get<"level.shadowmode", bool>(false) || !m_objectLayer) return;
 +
 +            auto view = this->shadowViewRect();
++            bool hideDecorations = shadowHidesDecorations();
 +            for (auto* obj : m_fields->m_gameplay) {
 +                if (!obj->getParent()) continue; // not loaded right now
 +                if (!view.containsPoint(obj->getPosition())) continue;
++                if (!shadowHasHitbox(obj)) {
++                    // looks like a block or spike, but has no hitbox: it's decoration
++                    if (hideDecorations && obj->isVisible()) obj->setVisible(false);
++                    continue;
++                }
 +                if (!shouldForceShadowVisible(obj)) continue;
 +
 +                if (!obj->isVisible()) obj->setVisible(true);
@@ -4139,7 +4162,7 @@ index 0000000..0ffbfbd
 +            cocos2d::ccColor4F const black{0.f, 0.f, 0.f, 1.f};
 +            for (auto* obj : fields->m_solids) {
 +                if (!obj->getParent()) continue; // not loaded right now
-+                if (obj->m_isGroupDisabled || obj->m_isDisabled || !obj->isVisible()) continue;
++                if (!obj->isVisible() || !shouldForceShadowVisible(obj) || !shadowHasHitbox(obj)) continue;
 +
 +                auto rect = obj->getObjectRect();
 +                if (!rect.intersectsRect(view)) continue;
@@ -5099,7 +5122,7 @@ index 0000000..09f9e7b
 +}
 diff --git a/src/modules/i18n/builtin-strings.cpp b/src/modules/i18n/builtin-strings.cpp
 new file mode 100644
-index 0000000..24374a0
+index 0000000..029de75
 --- /dev/null
 +++ b/src/modules/i18n/builtin-strings.cpp
 @@ -0,0 +1,195 @@
@@ -5209,7 +5232,7 @@ index 0000000..24374a0
 +            {"level.shadowmode.desc", "Turns every block and spike into a solid black silhouette on a plain gray background. Orbs, coins, pads and portals keep their colors. Turn it on before opening the level."},
 +            {"level.shadowmode.bgcolor", "Background Color"},
 +            {"level.shadowmode.hidedeco", "Hide Decorations"},
-+            {"level.shadowmode.hidedeco.desc", "Hides decoration objects, so levels that build their background out of objects still get the plain background. Blocks and spikes the level hides but you can still touch are shown in black."},
++            {"level.shadowmode.hidedeco.desc", "Hides decoration objects (including blocks and spikes that have no hitbox), so levels that build their background out of objects still get the plain background. Blocks and spikes the level hides but you can still touch are shown in black."},
 +            {"level.shadowmode.icon", "Black Icon"},
 +            {"level.shadowmode.icon.desc", "Makes your icon a black silhouette too."},
 +            {"level.endscreeninfo", "End Screen Info"},
@@ -5362,7 +5385,7 @@ index 15e5e6f..20b754f 100644
      template<typename... Args>
 diff --git a/translations-en_US-additions.json b/translations-en_US-additions.json
 new file mode 100644
-index 0000000..16307cb
+index 0000000..33aa60f
 --- /dev/null
 +++ b/translations-en_US-additions.json
 @@ -0,0 +1,182 @@
@@ -5464,7 +5487,7 @@ index 0000000..16307cb
 +    "level.shadowmode.desc": "Turns every block and spike into a solid black silhouette on a plain gray background. Orbs, coins, pads and portals keep their colors. Turn it on before opening the level.",
 +    "level.shadowmode.bgcolor": "Background Color",
 +    "level.shadowmode.hidedeco": "Hide Decorations",
-+    "level.shadowmode.hidedeco.desc": "Hides decoration objects, so levels that build their background out of objects still get the plain background. Blocks and spikes the level hides but you can still touch are shown in black.",
++    "level.shadowmode.hidedeco.desc": "Hides decoration objects (including blocks and spikes that have no hitbox), so levels that build their background out of objects still get the plain background. Blocks and spikes the level hides but you can still touch are shown in black.",
 +    "level.shadowmode.icon": "Black Icon",
 +    "level.shadowmode.icon.desc": "Makes your icon a black silhouette too.",
 +    "level.endscreeninfo": "End Screen Info",
