@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 20/34] Player: Noclip At %
+
+---
+ src/hacks/Player/Noclip.cpp | 25 +++++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/src/hacks/Player/Noclip.cpp b/src/hacks/Player/Noclip.cpp
+index 3bc984b..e21c3c8 100644
+--- a/src/hacks/Player/Noclip.cpp
++++ b/src/hacks/Player/Noclip.cpp
+@@ -7,11 +7,20 @@
+ #include <modules/gui/components/toggle.hpp>
+ #include <modules/hack/hack.hpp>
+ #include <modules/labels/variables.hpp>
++#include <modules/i18n/translations.hpp>
+ 
+ #include <Geode/modify/GJBaseGameLayer.hpp>
+ #include <Geode/modify/PlayLayer.hpp>
+ 
+ namespace eclipse::hacks::Player {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsNoclip{
++        {"player.noclip.range", "Noclip At %"},
++        {"player.noclip.range.desc", "Noclip only protects you between the two percentages below; outside of them you die normally."},
++        {"player.noclip.range.from", "From"},
++        {"player.noclip.range.to", "To"},
++    };
++
+     class $hack(Noclip) {
+         void init() override {
+             auto tab = gui::MenuTab::find("tab.player");
+@@ -23,6 +32,8 @@ namespace eclipse::hacks::Player {
+             config::setIfEmpty("player.noclip.color", gui::Colors::RED);
+             config::setIfEmpty("player.noclip.acclimit", 95.f);
+             config::setIfEmpty("player.noclip.deathlimit", 2);
++            config::setIfEmpty("player.noclip.range.from", 0.f);
++            config::setIfEmpty("player.noclip.range.to", 100.f);
+ 
+             tab->addToggle("player.noclip")
+                ->markCheat()
+@@ -37,6 +48,13 @@ namespace eclipse::hacks::Player {
+                    options->addColorComponent("player.noclip.color");
+                    options->addInputFloat("player.noclip.opacity", 0.f, 100.f, "%.0f%");
+                    options->addInputFloat("player.noclip.time", 0.f, 5.f, "%.2fs")->setDescription();
++                   // Noclip at %: only protect the player inside a percentage range
++                   options->addToggle("player.noclip.range")
++                          ->setDescription()
++                          ->addOptions([](auto rangeOptions) {
++                              rangeOptions->addInputFloat("player.noclip.range.from", 0.f, 100.f, "%.2f%%");
++                              rangeOptions->addInputFloat("player.noclip.range.to", 0.f, 100.f, "%.2f%%");
++                          });
+                });
+         }
+ 
+@@ -78,6 +96,13 @@ namespace eclipse::hacks::Player {
+                 if (deaths >= limit)
+                     return PlayLayer::destroyPlayer(player, object);
+             }
++            if (config::get<bool>("player.noclip.range", false) && !m_isPlatformer) {
++                auto progress = utils::getActualProgress(this);
++                auto from = config::get<double>("player.noclip.range.from", 0.0);
++                auto to = config::get<double>("player.noclip.range.to", 100.0);
++                if (progress < from || progress > to)
++                    return PlayLayer::destroyPlayer(player, object);
++            }
+ 
+             auto fields = m_fields.self();
+ 

@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 26/34] Creator: Zoom Bypass
+
+---
+ src/hacks/Creator/ZoomBypass.cpp | 67 ++++++++++++++++++++++++++++++++
+ 1 file changed, 67 insertions(+)
+ create mode 100644 src/hacks/Creator/ZoomBypass.cpp
+
+diff --git a/src/hacks/Creator/ZoomBypass.cpp b/src/hacks/Creator/ZoomBypass.cpp
+new file mode 100644
+index 0000000..54cc624
+--- /dev/null
++++ b/src/hacks/Creator/ZoomBypass.cpp
+@@ -0,0 +1,67 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/input-float.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/EditorUI.hpp>
++
++namespace eclipse::hacks::Creator {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsZoomBypass{
++        {"creator.zoombypass", "Zoom Bypass"},
++        {"creator.zoombypass.desc", "Lets the editor zoom further in and out than the normal 0.1x to 4x."},
++        {"creator.zoombypass.min", "Min Zoom"},
++        {"creator.zoombypass.max", "Max Zoom"},
++    };
++
++    /// Zoom Bypass: lets the editor zoom further in and out than the vanilla 0.1x - 4x range.
++    class $hack(ZoomBypass) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.creator");
++            config::setIfEmpty("creator.zoombypass.min", 0.02f);
++            config::setIfEmpty("creator.zoombypass.max", 20.f);
++
++            tab->addToggle("creator.zoombypass")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputFloat("creator.zoombypass.min", 0.001f, 1.f, "%.3fx");
++                   options->addInputFloat("creator.zoombypass.max", 1.f, 1000.f, "%.1fx");
++               });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Zoom Bypass"; }
++    };
++
++    REGISTER_HACK(ZoomBypass)
++
++    constexpr float VANILLA_MIN_ZOOM = 0.1f;
++    constexpr float VANILLA_MAX_ZOOM = 4.f;
++
++    class $modify(ZoomBypassEUIHook, EditorUI) {
++        ALL_DELEGATES_AND_SAFE_PRIO("creator.zoombypass")
++
++        void updateZoom(float zoom) {
++            auto minZoom = static_cast<float>(config::get<"creator.zoombypass.min", double>(0.02));
++            auto maxZoom = static_cast<float>(config::get<"creator.zoombypass.max", double>(20.0));
++            float target = std::clamp(zoom, std::min(minZoom, maxZoom), std::max(minZoom, maxZoom));
++
++            EditorUI::updateZoom(target);
++
++            if (target >= VANILLA_MIN_ZOOM && target <= VANILLA_MAX_ZOOM) return;
++            if (!m_editorLayer || !m_editorLayer->m_objectLayer) return;
++
++            // vanilla clamped the zoom; apply the real value, keeping the screen center in place
++            auto* layer = m_editorLayer->m_objectLayer;
++            auto winSize = utils::get<cocos2d::CCDirector>()->getWinSize();
++            cocos2d::CCPoint center{winSize.width / 2.f, winSize.height / 2.f};
++
++            auto anchor = layer->convertToNodeSpace(center);
++            layer->setScale(target);
++            auto moved = layer->convertToWorldSpace(anchor);
++            layer->setPosition(layer->getPosition() + (center - moved));
++        }
++    };
++}

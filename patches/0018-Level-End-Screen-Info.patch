@@ -1,0 +1,374 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 18/34] Level: End Screen Info
+
+---
+ src/hacks/Level/EndScreenInfo.cpp | 358 ++++++++++++++++++++++++++++++
+ 1 file changed, 358 insertions(+)
+ create mode 100644 src/hacks/Level/EndScreenInfo.cpp
+
+diff --git a/src/hacks/Level/EndScreenInfo.cpp b/src/hacks/Level/EndScreenInfo.cpp
+new file mode 100644
+index 0000000..bf90786
+--- /dev/null
++++ b/src/hacks/Level/EndScreenInfo.cpp
+@@ -0,0 +1,358 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/EndLevelLayer.hpp>
++#include <Geode/modify/PlayLayer.hpp>
++
++#include <algorithm>
++#include <cfloat>
++
++namespace eclipse::hacks::Level {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsEndScreenInfo{
++        {"level.endscreeninfo", "End Screen Info"},
++        {"level.endscreeninfo.desc", "When you finish a level, the end screen also shows your noclip deaths and accuracy (if you used noclip) and the percentage you started from (if you played from a StartPos)."},
++        {"level.hidecompletiontext", "Hide Completion Text"},
++        {"level.hidecompletiontext.desc", "Hides the \"Good Job!\" / \"Amazing!\" message on the end screen."},
++        {"level.endscreeninfo.attempt", "This Attempt's Jumps and Time"},
++        {"level.endscreeninfo.attempt.desc", "Adds how many times you jumped and how long the completing attempt took. (GD's own Jumps and Time lines count the whole session.)"},
++    };
++
++    /// End Screen Info: when you complete a level, the end screen also shows
++    /// - your noclip deaths and noclip accuracy, if noclip was on (or you died with it)
++    /// - the percentage you started from, if you played from a StartPos
++    /// - the jumps and time of the attempt that completed the level.
++    class $hack(EndScreenInfo) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            config::setIfEmpty("level.endscreeninfo", true);
++            config::setIfEmpty("level.hidecompletiontext", false);
++            config::setIfEmpty("level.endscreeninfo.attempt", true);
++            tab->addToggle("level.endscreeninfo")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addToggle("level.endscreeninfo.attempt")->setDescription();
++               });
++            tab->addToggle("level.hidecompletiontext")->setDescription()->handleKeybinds();
++        }
++
++        [[nodiscard]] const char* getId() const override { return "End Screen Info"; }
++    };
++
++    REGISTER_HACK(EndScreenInfo)
++
++    static double s_endInfoStartPercent = 0.0;
++    static int s_endInfoJumpsAtStart = 0;
++
++    /// GameStatsManager stat "1" is GD's total jump counter.
++    static int endInfoTotalJumps() {
++        return utils::get<GameStatsManager>()->getStat("1");
++    }
++
++    /// 83.4567 -> "1:23.457", 3725.5 -> "1:02:05.500"
++    static std::string endInfoFormatTime(double seconds) {
++        auto totalMs = static_cast<int64_t>(std::max(seconds, 0.0) * 1000.0 + 0.5);
++        auto ms = totalMs % 1000;
++        auto s = (totalMs / 1000) % 60;
++        auto m = (totalMs / 60000) % 60;
++        auto h = totalMs / 3600000;
++        if (h > 0) return fmt::format("{}:{:02}:{:02}.{:03}", h, m, s, ms);
++        return fmt::format("{}:{:02}.{:03}", m, s, ms);
++    }
++
++    class $modify(EndScreenInfoPLHook, PlayLayer) {
++        void resetLevel() {
++            PlayLayer::resetLevel();
++            // where this attempt starts (StartPos or beginning)
++            s_endInfoStartPercent = utils::getActualProgress(this);
++            // respawning at a practice checkpoint continues the attempt
++            if (!m_isPracticeMode || !m_checkpointArray || m_checkpointArray->count() == 0)
++                s_endInfoJumpsAtStart = endInfoTotalJumps();
++        }
++    };
++
++    /// GD's "Attempts: / Jumps: / Time:" labels, so our lines can continue that list.
++    static void collectStatLabels(cocos2d::CCNode* node, std::vector<cocos2d::CCLabelBMFont*>& out, int depth = 0) {
++        if (!node || depth > 2 || !node->getChildren()) return;
++        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++            if (auto* label = geode::cast::typeinfo_cast<cocos2d::CCLabelBMFont*>(child)) {
++                auto* text = label->getString();
++                if (!text) continue;
++                std::string_view str(text);
++                if (str.starts_with("Attempts") || str.starts_with("Jumps") || str.starts_with("Time"))
++                    out.push_back(label);
++                continue;
++            }
++            collectStatLabels(child, out, depth + 1);
++        }
++    }
++
++    /// GD's completion message ("Good Job!", "Amazing!", "Warp Speed!"...): any text below the "Time:" line,
++    /// near the middle of the end screen, that isn't one of the stat lines. GD may create it at any point
++    /// while the end screen is open, so this is checked every frame.
++    static void findEndScreenMessages(
++        cocos2d::CCNode* node, cocos2d::CCPoint const& anchor, float maxDistanceX,
++        std::vector<cocos2d::CCLabelBMFont*> const& statLines, std::vector<cocos2d::CCNode*>& out, int depth = 0
++    ) {
++        if (!node || depth > 5 || !node->getChildren()) return;
++        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++            // (a CCLabelBMFont is also a CCSpriteBatchNode, so check for text first)
++            bool isText = geode::cast::typeinfo_cast<cocos2d::CCLabelBMFont*>(child) != nullptr
++                       || geode::cast::typeinfo_cast<TextArea*>(child) != nullptr;
++            if (!isText) {
++                if (geode::cast::typeinfo_cast<cocos2d::CCMenu*>(child)) continue;            // buttons
++                if (geode::cast::typeinfo_cast<cocos2d::CCSpriteBatchNode*>(child)) continue; // particles, icons
++                findEndScreenMessages(child, anchor, maxDistanceX, statLines, out, depth + 1);
++                continue;
++            }
++
++            bool isStatLine = false;
++            for (auto* line : statLines) {
++                if (static_cast<cocos2d::CCNode*>(line) == child) isStatLine = true;
++            }
++            if (isStatLine) continue;
++            if (!child->getParent()) continue;
++            auto world = child->getParent()->convertToWorldSpace(child->getPosition());
++            if (world.y >= anchor.y - 2.f) continue;                      // above the "Time:" line (level name etc.)
++            if (std::abs(world.x - anchor.x) > maxDistanceX) continue;   // side counters (stars, orbs...)
++            out.push_back(child);
++        }
++    }
++
++    /// The coins GD shows under the stats when a level has them: a coin-shaped background sprite
++    /// ("secretCoin_b_01_001.png" / "secretCoin_2_b_01_001.png") for every coin, plus the coins themselves,
++    /// which GD keeps in m_coinsToAnimate while they drop in.
++    static void findEndScreenCoins(
++        cocos2d::CCNode* node, cocos2d::CCArray* coinsToAnimate,
++        std::vector<cocos2d::CCSpriteFrame*> const& coinFrames, std::vector<cocos2d::CCNode*>& out, int depth = 0
++    ) {
++        if (!node || depth > 3 || !node->getChildren()) return;
++        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++            if (geode::cast::typeinfo_cast<cocos2d::CCMenu*>(child)) continue;          // buttons
++            if (geode::cast::typeinfo_cast<cocos2d::CCLabelBMFont*>(child)) continue;   // text
++            if (!child->isVisible()) continue;
++
++            if (coinsToAnimate && coinsToAnimate->containsObject(child)) {
++                out.push_back(child);
++                continue;
++            }
++            if (auto* sprite = geode::cast::typeinfo_cast<cocos2d::CCSprite*>(child)) {
++                bool isCoin = false;
++                for (auto* frame : coinFrames) {
++                    if (sprite->isFrameDisplayed(frame)) isCoin = true;
++                }
++                if (isCoin) {
++                    out.push_back(child);
++                    continue;
++                }
++            }
++            if (geode::cast::typeinfo_cast<cocos2d::CCSpriteBatchNode*>(child)) continue;
++            findEndScreenCoins(child, coinsToAnimate, coinFrames, out, depth + 1);
++        }
++    }
++
++    /// Sprite frames of the coin backgrounds on the end screen (missing ones are skipped).
++    static std::vector<cocos2d::CCSpriteFrame*> const& endScreenCoinFrames() {
++        static std::vector<cocos2d::CCSpriteFrame*> s_frames;
++        static bool s_loaded = false;
++        if (!s_loaded) {
++            s_loaded = true;
++            auto* cache = cocos2d::CCSpriteFrameCache::sharedSpriteFrameCache();
++            for (auto const* name : {"secretCoin_b_01_001.png", "secretCoin_2_b_01_001.png"}) {
++                if (auto* frame = cache->spriteFrameByName(name)) {
++                    frame->retain(); // kept for the session
++                    s_frames.push_back(frame);
++                }
++            }
++        }
++        return s_frames;
++    }
++
++    /// Top edge (world space) of a node drawn at `scale`.
++    static float endScreenNodeTop(cocos2d::CCNode* node, float scale) {
++        auto* parent = node->getParent();
++        if (!parent) return -FLT_MAX;
++        auto size = node->getContentSize();
++        float localTop = node->getPositionY() + size.height * (1.f - node->getAnchorPoint().y) * scale;
++        return parent->convertToWorldSpace({node->getPositionX(), localTop}).y;
++    }
++
++    class $modify(EndScreenInfoELLHook, EndLevelLayer) {
++        struct Fields {
++            std::vector<cocos2d::CCLabelBMFont*> m_statLines; // GD's stat labels and ours, top to bottom
++            std::vector<float> m_baseY;                       // their original positions and scales
++            std::vector<float> m_baseScale;
++            cocos2d::CCLabelBMFont* m_lowestStat = nullptr;   // GD's "Time:" line
++            float m_spacing = 0.f;
++            float m_fittedTop = -FLT_MAX;                     // highest obstacle the lines were fitted above
++        };
++
++        /// Squeezes the stat lines together (and makes them a bit smaller) so they end above `worldTop`
++        /// (the top of the completion message or of the coins). Always starts from the original layout.
++        void fitStatsAbove(float worldTop) {
++            auto fields = m_fields.self();
++            auto& lines = fields->m_statLines;
++            if (lines.size() < 2 || fields->m_spacing <= 0.f || fields->m_baseY.size() != lines.size()) return;
++
++            auto* parent = lines.front()->getParent();
++            if (!parent) return;
++            float top = parent->convertToNodeSpace({0.f, worldTop}).y;
++
++            float lastHalf = lines.back()->getContentSize().height * std::abs(fields->m_baseScale.back()) * 0.5f;
++            float minY = top + 4.f + lastHalf;
++            float firstY = fields->m_baseY.front();
++
++            if (fields->m_baseY.back() >= minY) {
++                // the original layout already clears it
++                for (size_t i = 0; i < lines.size(); ++i) {
++                    lines[i]->setPositionY(fields->m_baseY[i]);
++                    lines[i]->setScale(fields->m_baseScale[i]);
++                }
++                return;
++            }
++
++            float spacing = (firstY - minY) / static_cast<float>(lines.size() - 1);
++            if (spacing <= 0.f) return;
++
++            float ratio = std::clamp(spacing / fields->m_spacing, 0.45f, 1.f);
++            for (size_t i = 0; i < lines.size(); ++i) {
++                lines[i]->setPositionY(firstY - spacing * static_cast<float>(i));
++                lines[i]->setScale(fields->m_baseScale[i] * ratio);
++            }
++        }
++
++        void updateEndScreenMessage(float) {
++            auto fields = m_fields.self();
++            bool hide = config::get<"level.hidecompletiontext", bool>(false);
++            bool fit = fields->m_statLines.size() >= 2;
++            if (!hide && !fit) return;
++
++            auto* anchorLabel = fields->m_lowestStat;
++            if (!anchorLabel || !anchorLabel->getParent()) return;
++            auto anchor = anchorLabel->getParent()->convertToWorldSpace(anchorLabel->getPosition());
++            float maxDistanceX = utils::get<cocos2d::CCDirector>()->getWinSize().width * 0.3f;
++
++            float obstacleTop = -FLT_MAX;
++
++            std::vector<cocos2d::CCNode*> messages;
++            findEndScreenMessages(this, anchor, maxDistanceX, fields->m_statLines, messages);
++            for (auto* message : messages) {
++                if (hide) {
++                    message->setVisible(false);
++                } else if (message->isVisible()) {
++                    // at full size: it may still be popping in
++                    float scale = std::max(std::abs(message->getScaleY()), 1.f);
++                    obstacleTop = std::max(obstacleTop, endScreenNodeTop(message, scale));
++                }
++            }
++
++            if (!fit) return;
++
++            std::vector<cocos2d::CCNode*> coins;
++            findEndScreenCoins(m_mainLayer, m_coinsToAnimate, endScreenCoinFrames(), coins);
++            for (auto* coin : coins) {
++                if (!coin->getParent()) continue;
++                auto world = coin->getParent()->convertToWorldSpace(coin->getPosition());
++                if (world.y >= anchor.y - 2.f) continue; // only coins below the stat lines matter
++                float scale = std::abs(coin->getScaleY());
++                // coins drop in from a bigger size (their background sprites already have the final size)
++                if (m_coinsToAnimate && m_coinsToAnimate->containsObject(coin)) scale = std::min(scale, 1.2f);
++                obstacleTop = std::max(obstacleTop, endScreenNodeTop(coin, scale));
++            }
++
++            // only ever move the lines further up, so they don't jump around while things animate in
++            if (obstacleTop > fields->m_fittedTop + 0.5f) {
++                fields->m_fittedTop = obstacleTop;
++                this->fitStatsAbove(obstacleTop);
++            }
++        }
++
++        void customSetup() override {
++            EndLevelLayer::customSetup();
++
++            if (m_mainLayer) {
++                std::vector<cocos2d::CCLabelBMFont*> gdStats;
++                collectStatLabels(m_mainLayer, gdStats);
++                if (!gdStats.empty()) {
++                    m_fields->m_lowestStat = *std::ranges::min_element(gdStats, {}, [](auto* label) {
++                        return label->getParent()->convertToWorldSpace(label->getPosition()).y;
++                    });
++                }
++            }
++            this->schedule(schedule_selector(EndScreenInfoELLHook::updateEndScreenMessage), 0.f);
++
++            if (!config::get<"level.endscreeninfo", bool>(true)) return;
++
++            auto* pl = utils::get<PlayLayer>();
++            if (!pl || !m_mainLayer) return;
++
++            std::vector<std::string> lines;
++
++            int deaths = config::getTemp<int>("noclipDeaths", 0);
++            if (config::get<"player.noclip", bool>(false) || deaths > 0) {
++                lines.push_back(fmt::format("Noclip Deaths: {}", deaths));
++                lines.push_back(fmt::format("Noclip Accuracy: {:.2f}%", config::getTemp<double>("noclipAccuracy", 100.0)));
++            }
++
++            bool fromStartPos = pl->m_startPosObject != nullptr && !pl->m_isPracticeMode && !pl->m_isPlatformer;
++            if (fromStartPos)
++                lines.push_back(fmt::format("Started From: {:.2f}%", s_endInfoStartPercent));
++
++            if (config::get<"level.endscreeninfo.attempt", bool>(true)) {
++                lines.push_back(fmt::format("Attempt Jumps: {}", std::max(endInfoTotalJumps() - s_endInfoJumpsAtStart, 0)));
++                lines.push_back(fmt::format("Attempt Time: {}", endInfoFormatTime(pl->m_gameState.m_levelTime)));
++            }
++
++            if (lines.empty()) return;
++
++            std::vector<cocos2d::CCLabelBMFont*> stats;
++            collectStatLabels(m_mainLayer, stats);
++
++            if (!stats.empty()) {
++                // continue below the lowest stat label, with the same spacing, alignment and font
++                std::ranges::sort(stats, [](auto* a, auto* b) { return a->getPositionY() > b->getPositionY(); });
++                auto* lowest = stats.back();
++                float spacing = stats.size() >= 2
++                    ? std::abs(stats[stats.size() - 2]->getPositionY() - lowest->getPositionY())
++                    : 20.f * lowest->getScale() * 1.6f;
++                if (spacing < 1.f) spacing = 20.f;
++
++                auto* parent = lowest->getParent();
++                auto& statLines = m_fields->m_statLines;
++                for (auto* stat : stats) {
++                    if (stat->getParent() == parent) statLines.push_back(stat);
++                }
++                for (size_t i = 0; i < lines.size(); ++i) {
++                    auto* label = cocos2d::CCLabelBMFont::create(lines[i].c_str(), "goldFont.fnt");
++                    label->setAnchorPoint(lowest->getAnchorPoint());
++                    label->setScale(lowest->getScale() * 0.85f);
++                    label->setPosition({lowest->getPositionX(), lowest->getPositionY() - spacing * static_cast<float>(i + 1)});
++                    label->setID(fmt::format("eclipse-end-screen-info-{}", i));
++                    parent->addChild(label, lowest->getZOrder());
++                    statLines.push_back(label);
++                }
++                m_fields->m_spacing = spacing;
++                for (auto* line : statLines) {
++                    m_fields->m_baseY.push_back(line->getPositionY());
++                    m_fields->m_baseScale.push_back(line->getScale());
++                }
++                return;
++            }
++
++            // fallback: top-left corner of the end screen
++            auto winSize = utils::get<cocos2d::CCDirector>()->getWinSize();
++            for (size_t i = 0; i < lines.size(); ++i) {
++                auto* label = cocos2d::CCLabelBMFont::create(lines[i].c_str(), "goldFont.fnt");
++                label->setAnchorPoint({0.f, 1.f});
++                label->setScale(0.5f);
++                label->setPosition({10.f, winSize.height - 10.f - 16.f * static_cast<float>(i)});
++                label->setID(fmt::format("eclipse-end-screen-info-{}", i));
++                m_mainLayer->addChild(label, 100);
++            }
++        }
++    };
++}

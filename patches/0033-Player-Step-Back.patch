@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:37:01 +0200
+Subject: [PATCH 33/34] Player: Step Back
+
+---
+ src/hacks/Player/StepBack.cpp | 177 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 177 insertions(+)
+ create mode 100644 src/hacks/Player/StepBack.cpp
+
+diff --git a/src/hacks/Player/StepBack.cpp b/src/hacks/Player/StepBack.cpp
+new file mode 100644
+index 0000000..2b7dccd
+--- /dev/null
++++ b/src/hacks/Player/StepBack.cpp
+@@ -0,0 +1,177 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/button.hpp>
++#include <modules/gui/components/input-int.hpp>
++#include <modules/gui/components/keybind.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++#include <modules/keybinds/manager.hpp>
++#include <modules/utils/GameCheckpoint.hpp>
++
++#include <Geode/binding/CheckpointObject.hpp>
++#include <Geode/modify/GJBaseGameLayer.hpp>
++#include <Geode/modify/PlayLayer.hpp>
++#include <Geode/ui/Notification.hpp>
++
++#include <deque>
++
++namespace eclipse::hacks::Player {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsStepBack{
++        {"player.stepback", "Step Back"},
++        {"player.stepback.desc", "In practice mode with Frame Stepper on, saves the game every frame so you can go back one frame at a time with the Step Back key. Works like respawning at a checkpoint placed on that frame."},
++        {"player.stepback.key", "Step Back Key"},
++        {"player.stepback.buffer", "Frames Kept"},
++        {"player.stepback.buffer.desc", "How many frames you can go back. Each one is a full checkpoint, so very high values use a lot of memory in big levels."},
++        {"player.stepback.step", "Step Back Now"},
++        {"player.stepback.msg.needsetup", "Step Back works in practice mode with Frame Stepper on."},
++        {"player.stepback.msg.empty", "No earlier frames saved yet."},
++    };
++
++    /// Step Back: while frame stepping in practice mode, a checkpoint (plus the extra player state Practice Fix
++    /// keeps) is saved at the start of every physics tick, in a ring buffer. Stepping back loads the newest one
++    /// the same way respawning at a practice checkpoint does, then drops it.
++    namespace step_back {
++        struct Snapshot {
++            geode::Ref<CheckpointObject> checkpoint;
++            utils::FixPlayerCheckpoint player1;
++            utils::FixPlayerCheckpoint player2;
++            utils::FixPlayLayerCheckpoint layer;
++            bool dual = false;
++        };
++
++        static std::deque<Snapshot> s_snapshots;
++        static int64_t s_lastTick = -1;
++        static bool s_restoring = false;
++
++        static bool stepBackEnabled() { return config::get<"player.stepback", bool>(false); }
++
++        static bool canUse(PlayLayer* pl) {
++            return pl && stepBackEnabled() && config::get<"player.framestepper", bool>(false) && pl->m_isPracticeMode
++                && !pl->m_hasCompletedLevel && pl->m_player1 && pl->m_checkpointArray;
++        }
++
++        static void clearSnapshots() {
++            s_snapshots.clear();
++            s_lastTick = -1;
++        }
++
++        static void stepBack(PlayLayer* pl) {
++            if (!canUse(pl)) {
++                geode::Notification::create(i18n::get_("player.stepback.msg.needsetup"), geode::NotificationIcon::Warning)->show();
++                return;
++            }
++            if (s_snapshots.empty()) {
++                geode::Notification::create(i18n::get_("player.stepback.msg.empty"), geode::NotificationIcon::Warning)->show();
++                return;
++            }
++
++            Snapshot snapshot = std::move(s_snapshots.back());
++            s_snapshots.pop_back();
++            if (!snapshot.checkpoint) return;
++
++            // respawn at our checkpoint without touching the real ones: put it last for a moment
++            int attempts = pl->m_attempts;
++            int levelAttempts = pl->m_level ? pl->m_level->m_attempts.value() : 0;
++
++            s_restoring = true;
++            pl->m_checkpointArray->addObject(snapshot.checkpoint);
++            pl->resetLevel();
++            pl->m_checkpointArray->removeObject(snapshot.checkpoint);
++            s_restoring = false;
++
++            // a step back isn't a new attempt
++            pl->m_attempts = attempts;
++            if (pl->m_level) pl->m_level->m_attempts = levelAttempts;
++
++            // the parts of the player GD's checkpoints don't keep
++            snapshot.layer.apply(pl);
++            snapshot.player1.apply(pl->m_player1);
++            if (snapshot.dual && pl->m_player2) snapshot.player2.apply(pl->m_player2);
++
++            s_lastTick = pl->m_gameState.m_currentProgress; // the next tick is saved again
++        }
++
++        class $hack(StepBack) {
++            void init() override {
++                config::setIfEmpty("player.stepback", false);
++                config::setIfEmpty("player.stepback.buffer", 120);
++                config::setIfEmpty<keybinds::KeybindProps>("player.stepback.key", keybinds::Keys::B);
++
++                auto tab = gui::MenuTab::find("tab.player");
++                tab->addToggle("player.stepback")
++                   ->markCheat()
++                   ->setDescription()
++                   ->handleKeybinds()
++                   ->callback([](bool enabled) { if (!enabled) clearSnapshots(); })
++                   ->addOptions([](auto options) {
++                       options->addKeybind("player.stepback.key", "player.stepback.key")->setDefaultKey(keybinds::Keys::B);
++                       options->addInputInt("player.stepback.buffer", 1, 2000)->setDescription();
++                       options->addButton("player.stepback.step")->handleKeybinds()->callback([] {
++                           stepBack(utils::get<PlayLayer>());
++                       });
++                   });
++            }
++
++            [[nodiscard]] bool isCheating() const override { return config::get<"player.stepback", bool>(false); }
++            [[nodiscard]] const char* getId() const override { return "Step Back"; }
++        };
++
++        REGISTER_HACK(StepBack)
++
++        class $modify(StepBackPLHook, PlayLayer) {
++            void resetLevel() {
++                if (!s_restoring) clearSnapshots(); // a death or restart starts over
++                PlayLayer::resetLevel();
++            }
++
++            void togglePracticeMode(bool practiceMode) {
++                clearSnapshots();
++                PlayLayer::togglePracticeMode(practiceMode);
++            }
++
++            void onQuit() {
++                clearSnapshots();
++                PlayLayer::onQuit();
++            }
++        };
++
++        class $modify(StepBackGJBGLHook, GJBaseGameLayer) {
++            ADD_HOOKS_DELEGATE("player.stepback")
++
++            void update(float dt) override {
++                auto* pl = utils::get<PlayLayer>();
++                if (pl && static_cast<GJBaseGameLayer*>(pl) == this && stepBackEnabled()) {
++                    auto key = config::get<"player.stepback.key", keybinds::KeybindProps>(keybinds::Keys::B);
++                    if (keybinds::isKeyPressed(key) && !pl->m_isPaused) stepBack(pl);
++                }
++                GJBaseGameLayer::update(dt);
++            }
++
++            /// Start of every physics tick: save where we are.
++            void processCommands(float dt, bool isHalfTick, bool isLastTick) {
++                auto* pl = utils::get<PlayLayer>();
++                if (pl && static_cast<GJBaseGameLayer*>(pl) == this && canUse(pl) && !pl->m_player1->m_isDead) {
++                    int64_t tick = m_gameState.m_currentProgress;
++                    if (tick != s_lastTick) {
++                        s_lastTick = tick;
++                        if (auto* checkpoint = pl->createCheckpoint()) {
++                            Snapshot snapshot;
++                            snapshot.checkpoint = checkpoint;
++                            snapshot.dual = m_gameState.m_isDualMode;
++                            snapshot.player1 = utils::FixPlayerCheckpoint(m_player1);
++                            if (snapshot.dual && m_player2) snapshot.player2 = utils::FixPlayerCheckpoint(m_player2);
++                            snapshot.layer = utils::FixPlayLayerCheckpoint(pl);
++                            s_snapshots.push_back(std::move(snapshot));
++
++                            auto limit = static_cast<size_t>(std::clamp(config::get<"player.stepback.buffer", int>(120), 1, 2000));
++                            while (s_snapshots.size() > limit) s_snapshots.pop_front();
++                        }
++                    }
++                }
++                GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
++            }
++        };
++    }
++}

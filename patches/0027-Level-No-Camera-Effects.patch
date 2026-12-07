@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:31:33 +0200
+Subject: [PATCH 27/34] Level: No Camera Effects
+
+---
+ src/hacks/Level/NoCameraEffects.cpp | 91 +++++++++++++++++++++++++++++
+ 1 file changed, 91 insertions(+)
+ create mode 100644 src/hacks/Level/NoCameraEffects.cpp
+
+diff --git a/src/hacks/Level/NoCameraEffects.cpp b/src/hacks/Level/NoCameraEffects.cpp
+new file mode 100644
+index 0000000..b6b6c3d
+--- /dev/null
++++ b/src/hacks/Level/NoCameraEffects.cpp
+@@ -0,0 +1,91 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/GJBaseGameLayer.hpp>
++
++namespace eclipse::hacks::Level {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsNoCameraEffects{
++        {"level.nocameraeffects", "No Camera Effects"},
++        {"level.nocameraeffects.desc", "Ignores the level's camera triggers, so the camera behaves like in a level without them. Choose which ones below."},
++        {"level.nocameraeffects.zoom", "No Zoom"},
++        {"level.nocameraeffects.zoom.desc", "Zoom triggers keep the normal zoom."},
++        {"level.nocameraeffects.offset", "No Offset"},
++        {"level.nocameraeffects.offset.desc", "Offset Camera triggers don't move the camera."},
++        {"level.nocameraeffects.static", "No Static Camera"},
++        {"level.nocameraeffects.static.desc", "Static Camera triggers don't lock the camera in place; it keeps following you."},
++        {"level.nocameraeffects.rotate", "No Rotation"},
++        {"level.nocameraeffects.rotate.desc", "Rotate Camera triggers don't turn the camera."},
++    };
++
++    /// No Camera Effects: ignores zoom, offset, static and rotate camera triggers.
++    class $hack(NoCameraEffects) {
++        void init() override {
++            config::setIfEmpty("level.nocameraeffects.zoom", true);
++            config::setIfEmpty("level.nocameraeffects.offset", true);
++            config::setIfEmpty("level.nocameraeffects.static", true);
++            config::setIfEmpty("level.nocameraeffects.rotate", true);
++
++            auto tab = gui::MenuTab::find("tab.level");
++            tab->addToggle("level.nocameraeffects")
++               ->markCheat()
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addToggle("level.nocameraeffects.zoom")->setDescription();
++                   options->addToggle("level.nocameraeffects.offset")->setDescription();
++                   options->addToggle("level.nocameraeffects.static")->setDescription();
++                   options->addToggle("level.nocameraeffects.rotate")->setDescription();
++               });
++        }
++
++        [[nodiscard]] bool isCheating() const override { return config::get<"level.nocameraeffects", bool>(false); }
++        [[nodiscard]] const char* getId() const override { return "No Camera Effects"; }
++    };
++
++    REGISTER_HACK(NoCameraEffects)
++
++    class $modify(NoCameraEffectsGJBGLHook, GJBaseGameLayer) {
++        ADD_HOOKS_DELEGATE("level.nocameraeffects")
++
++        // zoom trigger (1 is the normal zoom)
++        void updateZoom(float zoom, float duration, int easing, float rate, int uniqueID, int controlID) {
++            if (config::get<"level.nocameraeffects.zoom", bool>(true)) zoom = 1.f;
++            GJBaseGameLayer::updateZoom(zoom, duration, easing, rate, uniqueID, controlID);
++        }
++
++        // offset camera trigger
++        void updateCameraOffsetX(float offsetX, float duration, int easingType, float easingRate, int uniqueID, int controlID) {
++            if (config::get<"level.nocameraeffects.offset", bool>(true)) offsetX = 0.f;
++            GJBaseGameLayer::updateCameraOffsetX(offsetX, duration, easingType, easingRate, uniqueID, controlID);
++        }
++
++        void updateCameraOffsetY(float offsetY, float duration, int easingType, float easingRate, int uniqueID, int controlID) {
++            if (config::get<"level.nocameraeffects.offset", bool>(true)) offsetY = 0.f;
++            GJBaseGameLayer::updateCameraOffsetY(offsetY, duration, easingType, easingRate, uniqueID, controlID);
++        }
++
++        // static camera trigger (to a position, or following a group)
++        void updateStaticCameraPos(cocos2d::CCPoint pos, bool staticX, bool staticY, bool followOrSmoothEase, float time, int easingType, float easingRate) {
++            if (config::get<"level.nocameraeffects.static", bool>(true)) return;
++            GJBaseGameLayer::updateStaticCameraPos(pos, staticX, staticY, followOrSmoothEase, time, easingType, easingRate);
++        }
++
++        void updateStaticCameraPosToGroup(int centerID, bool updateX, bool updateY, bool followObject, float followEase, float duration, int easingType, float easingRate, bool smoothVelocity, float velocityMod) {
++            if (config::get<"level.nocameraeffects.static", bool>(true)) return;
++            GJBaseGameLayer::updateStaticCameraPosToGroup(centerID, updateX, updateY, followObject, followEase, duration, easingType, easingRate, smoothVelocity, velocityMod);
++        }
++
++        // rotate camera trigger: the angle is tweened in the game state, then applied when the camera updates
++        void updateCamera(float dt) {
++            if (config::get<"level.nocameraeffects.rotate", bool>(true)) {
++                m_gameState.m_cameraAngle = 0.f;
++                m_gameState.m_targetCameraAngle = 0.f;
++            }
++            GJBaseGameLayer::updateCamera(dt);
++        }
++    };
++}

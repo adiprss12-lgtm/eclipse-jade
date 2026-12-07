@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 10/34] Labels: session variables and new presets
+
+---
+ LABELS.md                         | 10 ++++
+ src/hacks/Labels/Labels.cpp       |  5 ++
+ src/hacks/Labels/SessionStats.cpp | 86 +++++++++++++++++++++++++++++++
+ 3 files changed, 101 insertions(+)
+ create mode 100644 src/hacks/Labels/SessionStats.cpp
+
+diff --git a/LABELS.md b/LABELS.md
+index 40be5da..479a50a 100644
+--- a/LABELS.md
++++ b/LABELS.md
+@@ -330,6 +330,7 @@ This list will be split into categories, each having a separate table.
+ | `enabledMods`  | Count of only enabled mods.             | Integer |                                   |
+ | `fps`          | Current average FPS.                    | Float   |                                   |
+ | `realFps`      | FPS based on time taken for last frame. | Float   |                                   |
++| `frameTime`    | Smoothed frame time in milliseconds.    | Float   |                                   |
+ 
+ ### Emojis
+ > Note: Some emojis look different in-game than the ones shown on this page.
+@@ -572,6 +573,15 @@ In addition, there's also a `stats` dictionary which contains various player sta
+ | `clicksP2`  | Total clicks (player 2)                           | Integer |
+ | `maxCpsP2`  | Total maximum CPS (player 2)                      | Integer |
+ 
++#### Session statistics
++| Variable         | Description                                              | Type    |
++|------------------|----------------------------------------------------------|---------|
++| `sessionTime`    | Time since you opened the current level (`HH:MM:SS`).    | String  |
++| `sessionSeconds` | Time since you opened the current level, in seconds.     | Float   |
++| `sessionDeaths`  | Deaths since you opened the current level.               | Integer |
++| `sessionJumps`   | Jumps since you opened the current level.                | Integer |
++| `attemptJumps`   | Jumps in the current attempt.                            | Integer |
++
+ ### Globed information
+ > Note: some of these values are only available if you have the Globed mod installed.
+ 
+diff --git a/src/hacks/Labels/Labels.cpp b/src/hacks/Labels/Labels.cpp
+index 6def995..034d1a3 100644
+--- a/src/hacks/Labels/Labels.cpp
++++ b/src/hacks/Labels/Labels.cpp
+@@ -625,6 +625,11 @@ namespace eclipse::hacks::Labels {
+         {"Level Time", "{time}", false},
+         {"Best Run", "Best run: {runFrom}-{bestRun}%", false},
+         {"Clock", "{clock}", false},
++        {"Level Name", "{levelName} by {author}", false},
++        {"Jumps", "Jumps: {attemptJumps}", false},
++        {"Deaths", "Deaths: {sessionDeaths}", false},
++        {"Session Time", "Session: {sessionTime}", false},
++        {"Frame Time", "{precision(frameTime, 2)} ms", false},
+         {
+             "CPS", "{cps}/{clicks}/{maxCps} CPS", false,
+             false, 0.35f, gui::Color(1.f, 1.f, 1.f, 0.3f),
+diff --git a/src/hacks/Labels/SessionStats.cpp b/src/hacks/Labels/SessionStats.cpp
+new file mode 100644
+index 0000000..72c6b18
+--- /dev/null
++++ b/src/hacks/Labels/SessionStats.cpp
+@@ -0,0 +1,86 @@
++#include <modules/config/config.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/labels/variables.hpp>
++
++#include <Geode/modify/PlayLayer.hpp>
++
++namespace eclipse::hacks::Labels {
++    /// Extra label variables:
++    /// - sessionTime / sessionSeconds: time spent in the current level since opening it
++    /// - sessionDeaths: deaths since opening the level
++    /// - sessionJumps / attemptJumps: jumps since opening the level / in the current attempt
++    /// - frameTime: last frame duration in milliseconds (smoothed)
++    struct SessionData {
++        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
++        int deaths = 0;
++        int jumpsAtSessionStart = 0;
++        int jumpsAtAttemptStart = 0;
++    };
++
++    static SessionData s_session;
++    static PlayLayer* s_sessionLayer = nullptr;
++
++    static int totalJumpsStat() {
++        // GameStatsManager stat "1" is the global jump counter
++        return utils::get<GameStatsManager>()->getStat("1");
++    }
++
++    class $hack(SessionStats) {
++        void init() override {}
++
++        void update() override {
++            using clock = std::chrono::steady_clock;
++            static clock::time_point s_lastFrame = clock::now();
++            static double s_smoothedMs = 0.0;
++
++            auto now = clock::now();
++            double ms = std::chrono::duration<double, std::milli>(now - s_lastFrame).count();
++            s_lastFrame = now;
++            s_smoothedMs = s_smoothedMs == 0.0 ? ms : s_smoothedMs * 0.9 + ms * 0.1;
++
++            auto& vars = labels::VariableManager::get();
++            vars.setVariable("frameTime", rift::Value::from(s_smoothedMs));
++
++            auto* pl = utils::get<PlayLayer>();
++            if (!pl) {
++                s_sessionLayer = nullptr;
++                return;
++            }
++
++            if (s_sessionLayer != pl) {
++                s_sessionLayer = pl;
++                s_session = SessionData{};
++                s_session.jumpsAtSessionStart = totalJumpsStat();
++                s_session.jumpsAtAttemptStart = s_session.jumpsAtSessionStart;
++            }
++
++            double seconds = std::chrono::duration<double>(now - s_session.start).count();
++            int jumps = totalJumpsStat();
++
++            vars.setVariable("sessionSeconds", rift::Value::from(seconds));
++            vars.setVariable("sessionTime", rift::Value::from(utils::formatTime(seconds, false)));
++            vars.setVariable("sessionDeaths", rift::Value::from(static_cast<int64_t>(s_session.deaths)));
++            vars.setVariable("sessionJumps", rift::Value::from(static_cast<int64_t>(jumps - s_session.jumpsAtSessionStart)));
++            vars.setVariable("attemptJumps", rift::Value::from(static_cast<int64_t>(jumps - s_session.jumpsAtAttemptStart)));
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Session Stats"; }
++    };
++
++    REGISTER_HACK(SessionStats)
++
++    class $modify(SessionStatsPLHook, PlayLayer) {
++        void destroyPlayer(PlayerObject* player, GameObject* object) override {
++            bool wasDead = player && player->m_isDead;
++            PlayLayer::destroyPlayer(player, object);
++            if (s_sessionLayer == this && player == m_player1 && !wasDead && player->m_isDead)
++                s_session.deaths++;
++        }
++
++        void resetLevel() {
++            PlayLayer::resetLevel();
++            if (s_sessionLayer == this)
++                s_session.jumpsAtAttemptStart = totalJumpsStat();
++        }
++    };
++}

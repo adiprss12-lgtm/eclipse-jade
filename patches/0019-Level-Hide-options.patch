@@ -1,0 +1,229 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 19/34] Level: Hide options
+
+---
+ src/hacks/Level/HideElements.cpp | 213 +++++++++++++++++++++++++++++++
+ 1 file changed, 213 insertions(+)
+ create mode 100644 src/hacks/Level/HideElements.cpp
+
+diff --git a/src/hacks/Level/HideElements.cpp b/src/hacks/Level/HideElements.cpp
+new file mode 100644
+index 0000000..10b1ad3
+--- /dev/null
++++ b/src/hacks/Level/HideElements.cpp
+@@ -0,0 +1,213 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/EndLevelLayer.hpp>
++#include <Geode/modify/GJBaseGameLayer.hpp>
++#include <Geode/modify/PlayLayer.hpp>
++
++namespace eclipse::hacks::Level {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsHideElements{
++        {"level.hideattempts", "Hide Attempts"},
++        {"level.hideattempts.desc", "Hides the \"Attempt N\" text."},
++        {"level.hideprogressbar", "Hide Progress Bar"},
++        {"level.hideprogressbar.desc", "Hides the progress bar at the top of the screen (the percentage stays)."},
++        {"level.hidepausebtn", "Hide Pause Button"},
++        {"level.hidepausebtn.desc", "Hides the on-screen pause button."},
++        {"level.hidepracticebtns", "Hide Practice Buttons"},
++        {"level.hidepracticebtns.desc", "Hides the on-screen place/remove checkpoint buttons in practice mode."},
++        {"level.hideground", "Hide Ground"},
++        {"level.hideground.desc", "Hides the floor and ceiling ground."},
++        {"level.hidemg", "Hide Middle Ground"},
++        {"level.hidemg.desc", "Hides the middleground layer."},
++        {"level.hidebg", "Hide Background"},
++        {"level.hidebg.desc", "Turns the level background black."},
++        {"level.hidenewbest", "Hide New Best"},
++        {"level.hidenewbest.desc", "Skips the \"New Best\" popup when you die."},
++        {"level.hideendscreen", "Hide Endscreen"},
++        {"level.hideendscreen.desc", "Hides the level complete screen. Use the arrow in the top-right corner to bring it back."},
++    };
++
++    /// Keeps a node hidden while a toggle is on, and restores it (only if we hid it) when turned off.
++    struct HiddenNode {
++        geode::WeakRef<cocos2d::CCNode> node;
++        bool hiddenByUs = false;
++
++        void apply(cocos2d::CCNode* target, bool hide) {
++            if (!target) {
++                node = geode::WeakRef<cocos2d::CCNode>();
++                hiddenByUs = false;
++                return;
++            }
++            if (node.lock().data() != target) {
++                node = geode::WeakRef<cocos2d::CCNode>(target);
++                hiddenByUs = false;
++            }
++
++            if (hide) {
++                if (target->isVisible()) {
++                    target->setVisible(false);
++                    hiddenByUs = true;
++                }
++            } else if (hiddenByUs) {
++                target->setVisible(true);
++                hiddenByUs = false;
++            }
++        }
++    };
++
++    /// Recursively collects nodes of type T (GD's ground/middleground layers aren't exposed as stable members).
++    template <typename T>
++    static void collectNodes(cocos2d::CCNode* root, std::vector<cocos2d::CCNode*>& out, int depth = 0) {
++        if (!root || depth > 3 || !root->getChildren()) return;
++        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(root->getChildren())) {
++            if (geode::cast::typeinfo_cast<T*>(child)) {
++                out.push_back(child);
++                continue;
++            }
++            // object batches hold thousands of sprites and never contain these layers
++            if (geode::cast::typeinfo_cast<cocos2d::CCSpriteBatchNode*>(child)) continue;
++            if (child->getChildrenCount() > 200) continue;
++            collectNodes<T>(child, out, depth + 1);
++        }
++    }
++
++    class $hack(HideElements) {
++        static inline HiddenNode s_attempts, s_progressBar, s_pauseButton, s_practiceButtons;
++        static inline std::vector<HiddenNode> s_grounds, s_middlegrounds;
++        static inline PlayLayer* s_cachedFor = nullptr;
++
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            for (auto id : {
++                "level.hideattempts", "level.hideprogressbar", "level.hidepausebtn", "level.hidepracticebtns",
++                "level.hideground", "level.hidemg", "level.hidebg", "level.hidenewbest", "level.hideendscreen"
++            }) {
++                tab->addToggle(id)->setDescription()->handleKeybinds();
++            }
++        }
++
++        void update() override {
++            auto* pl = utils::get<PlayLayer>();
++            if (!pl) {
++                s_cachedFor = nullptr;
++                return;
++            }
++
++            s_attempts.apply(pl->m_attemptLabel, config::get<"level.hideattempts", bool>(false));
++
++            cocos2d::CCNode* progressBar = nullptr;
++            if (pl->m_progressFill) {
++                // the fill is a child of the bar sprite; never hide anything that isn't a sprite
++                progressBar = geode::cast::typeinfo_cast<cocos2d::CCSprite*>(pl->m_progressFill->getParent());
++            }
++            s_progressBar.apply(progressBar, config::get<"level.hideprogressbar", bool>(false));
++
++            if (pl->m_uiLayer) {
++                s_pauseButton.apply(pl->m_uiLayer->m_pauseBtn, config::get<"level.hidepausebtn", bool>(false));
++                s_practiceButtons.apply(pl->m_uiLayer->m_checkpointMenu, config::get<"level.hidepracticebtns", bool>(false));
++            }
++
++            bool hideGround = config::get<"level.hideground", bool>(false);
++            bool hideMG = config::get<"level.hidemg", bool>(false);
++
++            // scan for the layers when entering a level, and retry every second if none were found yet
++            static int s_rescanTimer = 0;
++            bool needsScan = s_cachedFor != pl
++                || (s_grounds.empty() && s_middlegrounds.empty() && ++s_rescanTimer % 60 == 0);
++            if ((hideGround || hideMG) && needsScan) {
++                s_cachedFor = pl;
++                std::vector<cocos2d::CCNode*> nodes;
++                collectNodes<GJGroundLayer>(pl, nodes);
++                s_grounds.assign(nodes.size(), {});
++                for (size_t i = 0; i < nodes.size(); ++i) s_grounds[i].node = geode::WeakRef<cocos2d::CCNode>(nodes[i]);
++
++                nodes.clear();
++                collectNodes<GJMGLayer>(pl, nodes);
++                s_middlegrounds.assign(nodes.size(), {});
++                for (size_t i = 0; i < nodes.size(); ++i) s_middlegrounds[i].node = geode::WeakRef<cocos2d::CCNode>(nodes[i]);
++            }
++
++            for (auto& ground : s_grounds) ground.apply(ground.node.lock().data(), hideGround);
++            for (auto& mg : s_middlegrounds) mg.apply(mg.node.lock().data(), hideMG);
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Hide Elements"; }
++    };
++
++    REGISTER_HACK(HideElements)
++
++    class $modify(HideElementsPLHook, PlayLayer) {
++        ADD_HOOKS_DELEGATE("level.hidenewbest")
++
++        void showNewBest(bool newReward, int orbs, int diamonds, bool demonKey, bool noRetry, bool noTitle) {}
++    };
++
++    class $modify(HideBackgroundGJBGLHook, GJBaseGameLayer) {
++        ADD_HOOKS_DELEGATE("level.hidebg")
++
++        void updateColor(
++            cocos2d::ccColor3B& color,
++            float fadeTime,
++            int colorID,
++            bool blending,
++            float opacity,
++            cocos2d::ccHSVValue& copyHSV,
++            int colorIDToCopy,
++            bool copyOpacity,
++            EffectGameObject* callerObject,
++            int unk1,
++            int unk2
++        ) override {
++            if (!m_isEditor && colorID == 1000) // 1000 = BG color channel
++                color = cocos2d::ccColor3B{0, 0, 0};
++
++            GJBaseGameLayer::updateColor(
++                color, fadeTime, colorID, blending, opacity, copyHSV,
++                colorIDToCopy, copyOpacity, callerObject, unk1, unk2
++            );
++        }
++    };
++
++    class $modify(HideEndscreenELLHook, EndLevelLayer) {
++        ADD_HOOKS_DELEGATE("level.hideendscreen")
++
++        struct Fields {
++            cocos2d::CCMenu* m_showMenu = nullptr;
++            GLubyte m_originalOpacity = 0;
++        };
++
++        void customSetup() override {
++            EndLevelLayer::customSetup();
++
++            auto fields = m_fields.self();
++            fields->m_originalOpacity = this->getOpacity();
++            this->setOpacity(0);
++            if (m_mainLayer) m_mainLayer->setVisible(false);
++
++            // small button to bring the end screen back
++            auto winSize = utils::get<cocos2d::CCDirector>()->getWinSize();
++            auto* sprite = cocos2d::CCSprite::createWithSpriteFrameName("GJ_arrow_03_001.png");
++            sprite->setRotation(-90.f);
++            sprite->setScale(0.6f);
++            auto* button = CCMenuItemSpriteExtra::create(
++                sprite, this, menu_selector(HideEndscreenELLHook::onShowEndscreen)
++            );
++            fields->m_showMenu = cocos2d::CCMenu::create();
++            fields->m_showMenu->setID("show-endscreen"_spr);
++            fields->m_showMenu->setPosition({winSize.width - 25.f, winSize.height - 25.f});
++            fields->m_showMenu->addChild(button);
++            this->addChild(fields->m_showMenu, 100);
++        }
++
++        void onShowEndscreen(cocos2d::CCObject*) {
++            auto fields = m_fields.self();
++            this->setOpacity(fields->m_originalOpacity);
++            if (m_mainLayer) m_mainLayer->setVisible(true);
++            if (fields->m_showMenu) fields->m_showMenu->setVisible(false);
++        }
++    };
++}

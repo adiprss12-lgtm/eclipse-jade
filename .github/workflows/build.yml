@@ -2,8 +2,9 @@ name: Build Eclipse with Jade features
 
 on:
   push:
-    paths-ignore:
-      - "README.md" # docs-only changes don't need a new build/release
+    paths-ignore: # docs-only changes don't need a new build/release
+      - "README.md"
+      - "CHANGELOG.md"
   workflow_dispatch:
 
 jobs:
@@ -18,48 +19,87 @@ jobs:
         shell: bash
         run: git config --global core.autocrlf false
 
-      - name: Get this repository (contains the patch)
+      - name: Get this repository (contains the patches)
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # full history, for the release notes
 
       - name: Download Eclipse and add the new features
         shell: bash
         run: |
+          set -euo pipefail
+          ECLIPSE_COMMIT="$(tr -d '[:space:]' < ECLIPSE_COMMIT)"
           git clone https://git.eclipse.menu/EclipseMenu/EclipseMenu.git eclipse
           cd eclipse
-          git checkout 439315c7c5 || echo "Commit not found, using latest Eclipse"
-          git apply --whitespace=nowarn ../eclipse-jade.patch
+          # The patches only fit this exact Eclipse commit. If it's gone, stop instead of building on another version.
+          if ! git -c advice.detachedHead=false checkout "$ECLIPSE_COMMIT"; then
+            echo "::error::Eclipse commit $ECLIPSE_COMMIT wasn't found. Move the patches to a newer Eclipse and update ECLIPSE_COMMIT."
+            exit 1
+          fi
+          for patch in ../patches/*.patch; do
+            echo "Applying $(basename "$patch")"
+            if ! git apply --whitespace=nowarn "$patch"; then
+              echo "::error::$(basename "$patch") doesn't apply to Eclipse $ECLIPSE_COMMIT"
+              exit 1
+            fi
+          done
           # build number for Auto Update (releases are tagged build-<run number>)
           echo "#pragma once" > src/jade-build-info.hpp
           echo "#define JADE_BUILD_NUMBER ${{ github.run_number }}" >> src/jade-build-info.hpp
 
       - name: Build the mod
         id: build
-        uses: geode-sdk/build-geode-mod@main
+        # pinned to a commit (and the CLI and bindings below to fixed versions) so upstream changes can't break releases
+        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004 # main, 2026-11-23
         with:
           path: eclipse
+          cli: v4.0.2
+          bindings-ref: a10512ff3e6b35f42f932dea18f631657b857423 # geode-sdk/bindings main, 2026-12-06
+
+      - name: Add SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/output"
+          for file in *.geode; do
+            sha256sum "$file" > "$file.sha256"
+            cat "$file.sha256"
+          done
 
       - name: Upload the .geode file
         uses: actions/upload-artifact@v7
         with:
           name: Eclipse-with-Jade-features
-          path: ${{ steps.build.outputs.build-output }}
+          path: |
+            ${{ github.workspace }}/output/*.geode
+            ${{ github.workspace }}/output/*.geode.sha256
 
       - name: Publish a release (main branch only)
         if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
+          set -euo pipefail
           TAG="build-${{ github.run_number }}"
           SHORT_SHA="${GITHUB_SHA::7}"
-          NOTES="Automatic build of ${SHORT_SHA}."
-          if [ -n "$COMMIT_MESSAGE" ]; then
-            NOTES="$(printf '%s\n\n%s' "$COMMIT_MESSAGE" "$NOTES")"
+
+          # notes: the commits since the previous release
+          PREVIOUS="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          if [ -n "$PREVIOUS" ] && git rev-parse -q --verify "refs/tags/$PREVIOUS" > /dev/null; then
+            CHANGES="$(git log --no-merges --format='- %s' "$PREVIOUS..$GITHUB_SHA")"
+            HEADER="Changes since $PREVIOUS:"
+          else
+            CHANGES="$(git log -1 --format='- %s' "$GITHUB_SHA")"
+            HEADER="Changes:"
           fi
           cd "$GITHUB_WORKSPACE/output"
+          CHECKSUMS="$(cat *.geode.sha256)"
+          NOTES="$(printf '%s\n%s\n\nSee [CHANGELOG.md](https://github.com/%s/blob/%s/CHANGELOG.md) for details.\n\nSHA-256:\n```\n%s\n```\n\nAutomatic build of %s.' \
+            "$HEADER" "$CHANGES" "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$CHECKSUMS" "$SHORT_SHA")"
+
           ls -la
-          gh release create "$TAG" *.geode \
+          gh release create "$TAG" *.geode *.geode.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Eclipse with Jade features #${{ github.run_number }}" \

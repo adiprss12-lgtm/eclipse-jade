@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 21/34] Player: Kill Player and Flip Gravity shortcuts
+
+---
+ src/hacks/Shortcuts/ExtraShortcuts.cpp | 153 +++++++++++++++++++++++++
+ 1 file changed, 153 insertions(+)
+ create mode 100644 src/hacks/Shortcuts/ExtraShortcuts.cpp
+
+diff --git a/src/hacks/Shortcuts/ExtraShortcuts.cpp b/src/hacks/Shortcuts/ExtraShortcuts.cpp
+new file mode 100644
+index 0000000..c6396e0
+--- /dev/null
++++ b/src/hacks/Shortcuts/ExtraShortcuts.cpp
+@@ -0,0 +1,153 @@
++#include <asp/fs/fs.hpp>
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/button.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/PlayLayer.hpp>
++#include <Geode/ui/Notification.hpp>
++
++namespace eclipse::hacks::Shortcuts {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsExtraShortcuts{
++        {"player.killplayer", "Kill Player"},
++        {"player.killplayer.desc", "Instantly kills the player (even with Noclip on)."},
++        {"player.flipgravity", "Flip Gravity"},
++        {"player.flipgravity.desc", "Flips the player's gravity. Counts as a cheat for the current run."},
++        {"shortcuts.screenshot", "Screenshot"},
++        {"shortcuts.screenshot.desc", "Saves a PNG of the current screen to Eclipse's save folder."},
++        {"shortcuts.screenshots-folder", "Open Screenshots Folder"},
++        {"shortcuts.screenshots-folder.desc", "Opens the folder where screenshots are saved."},
++        {"shortcuts.restart-game", "Restart Game"},
++        {"shortcuts.restart-game.desc", "Saves and restarts Geometry Dash."},
++        {"shortcuts.resources-folder", "Open Resources Folder"},
++        {"shortcuts.resources-folder.desc", "Opens the game's Resources folder."},
++    };
++
++    /// Extra one-click actions: Screenshot, Restart Game, Resources folder.
++    class $hack(ExtraShortcuts) {
++        static void takeScreenshot() {
++            auto* director = utils::get<cocos2d::CCDirector>();
++            auto* scene = director->getRunningScene();
++            if (!scene) return;
++
++            auto size = director->getWinSize();
++            auto* texture = cocos2d::CCRenderTexture::create(
++                static_cast<int>(size.width), static_cast<int>(size.height)
++            );
++            if (!texture) return;
++
++            texture->begin();
++            scene->visit();
++            texture->end();
++
++            auto* image = texture->newCCImage(true);
++            if (!image) return;
++
++            auto dir = geode::Mod::get()->getSaveDir() / "screenshots";
++            (void) asp::fs::createDirAll(dir);
++
++            auto now = std::time(nullptr);
++            std::tm tm{};
++        #ifdef GEODE_IS_WINDOWS
++            localtime_s(&tm, &now);
++        #else
++            localtime_r(&now, &tm);
++        #endif
++            auto fileName = fmt::format(
++                "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}.png",
++                tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec
++            );
++            auto path = dir / fileName;
++
++            bool ok = image->saveToFile(std::string(path.view()).c_str(), false);
++            image->release();
++
++            geode::Notification::create(
++                ok ? fmt::format("Screenshot saved: {}", fileName) : std::string("Failed to save screenshot"),
++                ok ? geode::NotificationIcon::Success : geode::NotificationIcon::Error
++            )->show();
++        }
++
++        static void openScreenshotsFolder() {
++            auto dir = geode::Mod::get()->getSaveDir() / "screenshots";
++            (void) asp::fs::createDirAll(dir);
++            geode::utils::file::openFolder(dir);
++        }
++
++        static void restartGame() {
++            geode::utils::game::restart(true); // save data before restarting
++        }
++
++        static void openResourcesFolder() {
++            geode::utils::file::openFolder(geode::dirs::getResourcesDir());
++        }
++
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.shortcuts");
++            tab->addButton("shortcuts.screenshot")->setDescription()->callback(takeScreenshot)->handleKeybinds();
++            tab->addButton("shortcuts.screenshots-folder")->setDescription()->callback(openScreenshotsFolder)->handleKeybinds();
++            tab->addButton("shortcuts.restart-game")->setDescription()->callback(restartGame)->handleKeybinds();
++            tab->addButton("shortcuts.resources-folder")->setDescription()->callback(openResourcesFolder)->handleKeybinds();
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Extra Shortcuts"; }
++    };
++
++    REGISTER_HACK(ExtraShortcuts)
++
++    static bool s_flippedThisAttempt = false;
++
++    /// Player actions: Kill Player, Flip Gravity.
++    class $hack(PlayerActions) {
++        static void killPlayer() {
++            auto* pl = utils::get<PlayLayer>();
++            if (!pl || pl->m_isPaused || pl->m_hasCompletedLevel) return;
++            if (!pl->m_player1 || pl->m_player1->m_isDead) return;
++
++            // temporarily disable noclip so the death actually goes through
++            bool noclipEnabled = config::get<bool>("player.noclip", false);
++            config::set("player.noclip", false);
++            pl->PlayLayer::destroyPlayer(pl->m_player1, pl->m_player1);
++            config::set("player.noclip", noclipEnabled);
++        }
++
++        static void flipGravity() {
++            auto* pl = utils::get<PlayLayer>();
++            if (!pl || pl->m_isPaused || pl->m_hasCompletedLevel) return;
++
++            for (auto* player : {pl->m_player1, pl->m_player2}) {
++                if (!player || player->m_isDead) continue;
++                if (player == pl->m_player2 && !pl->m_gameState.m_isDualMode) continue;
++                player->flipGravity(!player->m_isUpsideDown, true);
++            }
++            s_flippedThisAttempt = true;
++        }
++
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.player");
++            tab->addButton("player.killplayer")->setDescription()->callback(killPlayer)->handleKeybinds();
++            tab->addButton("player.flipgravity")->setDescription()->callback(flipGravity)->handleKeybinds();
++        }
++
++        [[nodiscard]] bool isCheating() const override { return s_flippedThisAttempt; }
++        [[nodiscard]] const char* getId() const override { return "Player Actions"; }
++    };
++
++    REGISTER_HACK(PlayerActions)
++
++    class $modify(PlayerActionsPLHook, PlayLayer) {
++        void resetLevel() {
++            PlayLayer::resetLevel();
++            // a checkpoint respawn keeps the flip "in" the run, a full restart clears it
++            if (m_checkpointArray->count() == 0)
++                s_flippedThisAttempt = false;
++        }
++
++        void onQuit() {
++            s_flippedThisAttempt = false;
++            PlayLayer::onQuit();
++        }
++    };
++}

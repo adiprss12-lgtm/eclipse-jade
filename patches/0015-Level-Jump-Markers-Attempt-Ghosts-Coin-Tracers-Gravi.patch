@@ -1,0 +1,316 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 15/34] Level: Jump Markers, Attempt Ghosts, Coin Tracers,
+ Gravity Arrow
+
+---
+ src/hacks/Level/VisualOverlays.cpp | 299 +++++++++++++++++++++++++++++
+ 1 file changed, 299 insertions(+)
+ create mode 100644 src/hacks/Level/VisualOverlays.cpp
+
+diff --git a/src/hacks/Level/VisualOverlays.cpp b/src/hacks/Level/VisualOverlays.cpp
+new file mode 100644
+index 0000000..eefbcf1
+--- /dev/null
++++ b/src/hacks/Level/VisualOverlays.cpp
+@@ -0,0 +1,299 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/color.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/color.hpp>
++#include <modules/gui/components/input-int.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/GJBaseGameLayer.hpp>
++#include <Geode/modify/PlayerObject.hpp>
++#include <Geode/modify/PlayLayer.hpp>
++
++#include <deque>
++
++namespace eclipse::hacks::Level {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsVisualOverlays{
++        {"level.jumpmarkers", "Jump Markers"},
++        {"level.jumpmarkers.desc", "Marks where you pressed jump. Current attempt is bright, previous attempt is dim."},
++        {"level.jumpmarkers.color", "Marker Color"},
++        {"level.attemptghosts", "Attempt Ghosts"},
++        {"level.attemptghosts.desc", "Draws the paths your icon took in your last few attempts."},
++        {"level.attemptghosts.count", "Attempts Shown"},
++        {"level.attemptghosts.color", "Ghost Color"},
++        {"level.cointracers", "Coin Tracers"},
++        {"level.cointracers.desc", "Draws a line from your icon to every coin you haven't collected yet."},
++        {"level.cointracers.color", "Tracer Color"},
++        {"level.gravityarrow", "Gravity Arrow"},
++        {"level.gravityarrow.desc", "Shows an arrow next to your icon pointing in the current gravity direction."},
++        {"level.gravityarrow.color", "Arrow Color"},
++    };
++
++    /// Jump Markers: marks where you pressed jump (current attempt bright, previous attempt dim).
++    class $hack(JumpMarkers) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            config::setIfEmpty("level.jumpmarkers.color", gui::Color(1.f, 1.f, 0.f, 1.f));
++            tab->addToggle("level.jumpmarkers")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addColorComponent("level.jumpmarkers.color", true);
++               });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Jump Markers"; }
++    };
++
++    /// Attempt Ghosts: draws the paths of your last few attempts.
++    class $hack(AttemptGhosts) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            config::setIfEmpty("level.attemptghosts.count", 3);
++            config::setIfEmpty("level.attemptghosts.color", gui::Color(0.3f, 0.8f, 1.f, 0.6f));
++            tab->addToggle("level.attemptghosts")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputInt("level.attemptghosts.count", 1, 20);
++                   options->addColorComponent("level.attemptghosts.color", true);
++               });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Attempt Ghosts"; }
++    };
++
++    /// Coin Tracers: draws lines from the player to every coin that hasn't been collected yet.
++    class $hack(CoinTracers) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            config::setIfEmpty("level.cointracers.color", gui::Color(1.f, 0.85f, 0.f, 0.7f));
++            tab->addToggle("level.cointracers")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addColorComponent("level.cointracers.color", true);
++               });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Coin Tracers"; }
++    };
++
++    /// Gravity Arrow: shows an arrow next to the player pointing in the current gravity direction.
++    class $hack(GravityArrow) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            config::setIfEmpty("level.gravityarrow.color", gui::Color(1.f, 1.f, 1.f, 0.8f));
++            tab->addToggle("level.gravityarrow")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addColorComponent("level.gravityarrow.color", true);
++               });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Gravity Arrow"; }
++    };
++
++    REGISTER_HACK(JumpMarkers)
++    REGISTER_HACK(AttemptGhosts)
++    REGISTER_HACK(CoinTracers)
++    REGISTER_HACK(GravityArrow)
++
++    /// Draw node that is never culled (GD's CCDrawNode skips drawing outside its "area" otherwise).
++    class OverlayDrawNode : public cocos2d::CCDrawNode {
++    public:
++        static OverlayDrawNode* create() {
++            auto ret = new OverlayDrawNode();
++            if (ret->init()) {
++                ret->autorelease();
++                ret->m_bUseArea = false;
++                return ret;
++            }
++            delete ret;
++            return nullptr;
++        }
++    };
++
++    constexpr float GHOST_POINT_SPACING = 8.f;
++    constexpr float GHOST_BREAK_DISTANCE = 150.f; // teleports/portals shouldn't draw a line across the screen
++
++    static std::vector<cocos2d::CCPoint> s_currentJumps;
++    static std::vector<cocos2d::CCPoint> s_previousJumps;
++
++    static bool anyOverlayEnabled() {
++        return config::get<"level.jumpmarkers", bool>(false)
++            || config::get<"level.attemptghosts", bool>(false)
++            || config::get<"level.cointracers", bool>(false)
++            || config::get<"level.gravityarrow", bool>(false);
++    }
++
++    class $modify(VisualOverlaysPOHook, PlayerObject) {
++        bool pushButton(PlayerButton button) {
++            bool result = PlayerObject::pushButton(button);
++            if (button != PlayerButton::Jump || !config::get<"level.jumpmarkers", bool>(false)) return result;
++
++            auto* pl = utils::get<PlayLayer>();
++            if (pl && this == pl->m_player1 && !m_isDead)
++                s_currentJumps.push_back(this->getPosition());
++
++            return result;
++        }
++    };
++
++    class $modify(VisualOverlaysPLHook, PlayLayer) {
++        struct Fields {
++            // both nodes are children of the object layer, so they live exactly as long as this PlayLayer
++            OverlayDrawNode* m_liveNode = nullptr;   // redrawn every frame
++            OverlayDrawNode* m_ghostNode = nullptr;  // redrawn once per attempt
++            std::vector<EffectGameObject*> m_coins;
++            std::vector<cocos2d::CCPoint> m_currentPath;
++            std::deque<std::vector<cocos2d::CCPoint>> m_ghostPaths;
++        };
++
++        void addObject(GameObject* obj) {
++            PlayLayer::addObject(obj);
++            if (obj->m_objectID == 142 || obj->m_objectID == 1329)
++                m_fields->m_coins.push_back(static_cast<EffectGameObject*>(obj));
++        }
++
++        void ensureNodes() {
++            auto fields = m_fields.self();
++            if (fields->m_liveNode && fields->m_ghostNode) return;
++            if (!m_debugDrawNode || !m_debugDrawNode->getParent()) return;
++
++            auto* parent = m_debugDrawNode->getParent();
++            auto z = m_debugDrawNode->getZOrder();
++
++            fields->m_ghostNode = OverlayDrawNode::create();
++            fields->m_ghostNode->setID("attempt-ghosts"_spr);
++            parent->addChild(fields->m_ghostNode, z);
++
++            fields->m_liveNode = OverlayDrawNode::create();
++            fields->m_liveNode->setID("visual-overlays"_spr);
++            parent->addChild(fields->m_liveNode, z + 1);
++        }
++
++        void redrawGhosts() {
++            auto fields = m_fields.self();
++            if (!fields->m_ghostNode) return;
++            fields->m_ghostNode->clear();
++            if (!config::get<"level.attemptghosts", bool>(false)) return;
++
++            auto base = config::get<"level.attemptghosts.color", gui::Color>(gui::Color(0.3f, 0.8f, 1.f, 0.6f));
++            auto count = fields->m_ghostPaths.size();
++            for (size_t i = 0; i < count; ++i) {
++                // older attempts fade out
++                float age = static_cast<float>(i + 1) / static_cast<float>(count);
++                cocos2d::ccColor4F color = gui::Color(base, base.a * age);
++                auto const& path = fields->m_ghostPaths[i];
++                for (size_t p = 1; p < path.size(); ++p) {
++                    if (path[p].getDistance(path[p - 1]) > GHOST_BREAK_DISTANCE) continue;
++                    fields->m_ghostNode->drawSegment(path[p - 1], path[p], 0.5f, color);
++                }
++            }
++        }
++
++        void resetLevel() {
++            auto fields = m_fields.self();
++
++            // store the attempt that just ended
++            if (config::get<"level.attemptghosts", bool>(false) && fields->m_currentPath.size() > 1) {
++                fields->m_ghostPaths.push_back(std::move(fields->m_currentPath));
++                auto maxCount = static_cast<size_t>(std::max(config::get<"level.attemptghosts.count", int>(3), 1));
++                while (fields->m_ghostPaths.size() > maxCount)
++                    fields->m_ghostPaths.pop_front();
++            }
++            fields->m_currentPath.clear();
++
++            s_previousJumps = std::move(s_currentJumps);
++            s_currentJumps.clear();
++
++            PlayLayer::resetLevel();
++
++            this->ensureNodes();
++            this->redrawGhosts();
++        }
++
++        void onQuit() {
++            s_currentJumps.clear();
++            s_previousJumps.clear();
++            PlayLayer::onQuit();
++        }
++
++        void postUpdate(float dt) {
++            PlayLayer::postUpdate(dt);
++
++            auto fields = m_fields.self();
++            if (fields->m_ghostNode && !config::get<"level.attemptghosts", bool>(false))
++                fields->m_ghostNode->clear();
++            if (!anyOverlayEnabled()) {
++                if (fields->m_liveNode) fields->m_liveNode->clear();
++                return;
++            }
++
++            this->ensureNodes();
++            if (!fields->m_liveNode || !m_player1) return;
++
++            auto playerPos = m_player1->getPosition();
++
++            // record ghost path
++            if (config::get<"level.attemptghosts", bool>(false) && !m_player1->m_isDead) {
++                auto& path = fields->m_currentPath;
++                if (path.empty() || path.back().getDistance(playerPos) >= GHOST_POINT_SPACING)
++                    path.push_back(playerPos);
++            }
++
++            auto* node = fields->m_liveNode;
++            node->clear();
++
++            // jump markers
++            if (config::get<"level.jumpmarkers", bool>(false)) {
++                auto color = config::get<"level.jumpmarkers.color", gui::Color>(gui::Color(1.f, 1.f, 0.f, 1.f));
++                cocos2d::ccColor4F current = color;
++                cocos2d::ccColor4F previous = gui::Color(color, color.a * 0.35f);
++                auto drawMarker = [node](cocos2d::CCPoint const& pos, cocos2d::ccColor4F const& col) {
++                    std::array<cocos2d::CCPoint, 4> diamond = {
++                        cocos2d::CCPoint{pos.x, pos.y + 5.f}, cocos2d::CCPoint{pos.x + 5.f, pos.y},
++                        cocos2d::CCPoint{pos.x, pos.y - 5.f}, cocos2d::CCPoint{pos.x - 5.f, pos.y}
++                    };
++                    node->drawPolygon(diamond.data(), diamond.size(), col, 0.f, col);
++                };
++                for (auto const& pos : s_previousJumps) drawMarker(pos, previous);
++                for (auto const& pos : s_currentJumps) drawMarker(pos, current);
++            }
++
++            // coin tracers
++            if (config::get<"level.cointracers", bool>(false) && !m_player1->m_isDead) {
++                cocos2d::ccColor4F color = config::get<"level.cointracers.color", gui::Color>(gui::Color(1.f, 0.85f, 0.f, 0.7f));
++                for (auto* coin : fields->m_coins) {
++                    if (!coin || coin->getOpacity() == 0) continue; // already collected
++                    auto rect = coin->getObjectRect();
++                    cocos2d::CCPoint center{rect.getMidX(), rect.getMidY()};
++                    node->drawSegment(playerPos, center, 0.6f, color);
++                }
++            }
++
++            // gravity arrow
++            if (config::get<"level.gravityarrow", bool>(false)) {
++                cocos2d::ccColor4F color = config::get<"level.gravityarrow.color", gui::Color>(gui::Color(1.f, 1.f, 1.f, 0.8f));
++                for (auto* player : {m_player1, m_player2}) {
++                    if (!player || player->m_isDead) continue;
++                    if (player == m_player2 && !m_gameState.m_isDualMode) continue;
++
++                    auto pos = player->getPosition();
++                    float dir = player->m_isUpsideDown ? 1.f : -1.f; // arrow points where gravity pulls
++                    float x = pos.x - 22.f;
++                    float tipY = pos.y + dir * 12.f;
++                    float baseY = pos.y - dir * 2.f;
++                    std::array<cocos2d::CCPoint, 3> arrow = {
++                        cocos2d::CCPoint{x - 6.f, baseY}, cocos2d::CCPoint{x + 6.f, baseY}, cocos2d::CCPoint{x, tipY}
++                    };
++                    node->drawPolygon(arrow.data(), arrow.size(), color, 0.f, color);
++                }
++            }
++        }
++    };
++}

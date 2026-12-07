@@ -1,0 +1,358 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:33:00 +0200
+Subject: [PATCH 29/34] Labels: Splits
+
+---
+ LABELS.md                   |  12 ++
+ src/hacks/Labels/Labels.cpp |   1 +
+ src/hacks/Labels/Splits.cpp | 305 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 318 insertions(+)
+ create mode 100644 src/hacks/Labels/Splits.cpp
+
+diff --git a/LABELS.md b/LABELS.md
+index 479a50a..5e65ac4 100644
+--- a/LABELS.md
++++ b/LABELS.md
+@@ -582,6 +582,18 @@ In addition, there's also a `stats` dictionary which contains various player sta
+ | `sessionJumps`   | Jumps since you opened the current level.                | Integer |
+ | `attemptJumps`   | Jumps in the current attempt.                            | Integer |
+ 
++#### Splits
++Filled in while **Labels › Splits** is on. The level is split into equal sections.
++
++| Variable         | Description                                                                 | Type    |
++|------------------|-----------------------------------------------------------------------------|---------|
++| `splitsText`     | Every section with its best time (or best percentage), one per line.        | String  |
++| `splitCurrent`   | The section you're in, like `3/10`.                                         | String  |
++| `splitTime`      | Time spent in the current section (0 if you didn't enter it at its start).  | Float   |
++| `splitBest`      | Best time for the current section in seconds (-1 if none yet).              | Float   |
++| `splitDelta`     | Last finished section compared with the best before it, in seconds.         | Float   |
++| `splitDeltaText` | The same, formatted like `+0.125` (empty if there's nothing to compare).    | String  |
++
+ ### Globed information
+ > Note: some of these values are only available if you have the Globed mod installed.
+ 
+diff --git a/src/hacks/Labels/Labels.cpp b/src/hacks/Labels/Labels.cpp
+index 034d1a3..9453415 100644
+--- a/src/hacks/Labels/Labels.cpp
++++ b/src/hacks/Labels/Labels.cpp
+@@ -630,6 +630,7 @@ namespace eclipse::hacks::Labels {
+         {"Deaths", "Deaths: {sessionDeaths}", false},
+         {"Session Time", "Session: {sessionTime}", false},
+         {"Frame Time", "{precision(frameTime, 2)} ms", false},
++        {"Splits", "{splitsText}", false},
+         {
+             "CPS", "{cps}/{clicks}/{maxCps} CPS", false,
+             false, 0.35f, gui::Color(1.f, 1.f, 1.f, 0.3f),
+diff --git a/src/hacks/Labels/Splits.cpp b/src/hacks/Labels/Splits.cpp
+new file mode 100644
+index 0000000..676b2d0
+--- /dev/null
++++ b/src/hacks/Labels/Splits.cpp
+@@ -0,0 +1,305 @@
++#include <asp/fs/fs.hpp>
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/button.hpp>
++#include <modules/gui/components/input-int.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++#include <modules/labels/variables.hpp>
++
++#include <Geode/modify/PlayLayer.hpp>
++#include <Geode/ui/Notification.hpp>
++#include <Geode/utils/file.hpp>
++
++#include <algorithm>
++#include <cctype>
++
++namespace eclipse::hacks::Labels {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsSplits{
++        {"labels.splits", "Splits"},
++        {"labels.splits.desc", "Splits the level into equal sections and keeps your best time through each one (counted only when you enter a section at its start), and the furthest you've got in it. Add the \"Splits\" label to see them; they're saved per level."},
++        {"labels.splits.count", "Sections"},
++        {"labels.splits.count.desc", "How many equal parts the level is split into. Each number of sections keeps its own records."},
++        {"labels.splits.practice", "Count Practice Mode"},
++        {"labels.splits.practice.desc", "Also time sections in practice mode (respawning at a checkpoint never counts as a clean entry)."},
++        {"labels.splits.reset", "Reset Splits For This Level"},
++        {"labels.splits.reset.desc", "Forgets the best times and percentages for the current level (for the current number of sections)."},
++        {"labels.splits.msg.reset", "Splits reset for this level."},
++        {"labels.splits.msg.notinlevel", "Open a level first."},
++    };
++
++    /// Splits: best time and best percentage per section of the level, shown live through label variables:
++    /// splitsText (a table of all sections), splitCurrent ("3/10"), splitTime, splitBest, splitDelta, splitDeltaText.
++    namespace splits {
++        struct Section {
++            double best = -1.0;         // best time through the whole section, in seconds (-1 = never)
++            double bestPercent = 0.0;   // furthest point reached inside it
++            double last = -1.0;         // time of the last clean pass
++        };
++
++        struct State {
++            std::string key;
++            std::string levelName;
++            int count = 0;
++            std::vector<Section> sections;
++            int current = -1;           // section the player is in
++            double enteredAt = 0.0;     // level time when they entered it
++            bool clean = false;         // entered at its start, so the time counts
++            double lastDelta = 0.0;     // last finished section vs. the best before it
++            bool hasDelta = false;
++            bool dirty = false;
++        };
++
++        static State s_state;
++
++        static bool splitsEnabled() { return config::get<"labels.splits", bool>(false); }
++        static int sectionCount() { return std::clamp(config::get<"labels.splits.count", int>(10), 1, 100); }
++
++        static asp::fs::Path splitsDir() { return geode::Mod::get()->getSaveDir() / "splits"; }
++
++        static std::string splitsLevelKey(GJGameLevel* level) {
++            if (!level) return {};
++            int id = level->m_levelID.value();
++            if (level->m_levelType == GJLevelType::Main) return fmt::format("main-{}", id);
++            if (level->m_levelType != GJLevelType::Editor && id > 0) return fmt::format("online-{}", id);
++            uint32_t hash = 2166136261u; // FNV-1a of the name, local levels have no ID
++            std::string safe;
++            for (unsigned char c : std::string(level->m_levelName)) {
++                hash = (hash ^ c) * 16777619u;
++                if (safe.size() < 32) safe += std::isalnum(c) ? static_cast<char>(c) : '_';
++            }
++            return fmt::format("local-{}-{:08x}", safe, hash);
++        }
++
++        static matjson::Value readFile(std::string const& key) {
++            auto path = splitsDir() / fmt::format("{}.json", key);
++            if (!path.exists()) return matjson::Value::object();
++            auto res = geode::utils::file::readJson(path);
++            if (!res || !res.unwrap().isObject()) return matjson::Value::object();
++            return res.unwrap();
++        }
++
++        /// Loads the records for the level and the current number of sections.
++        static void load(std::string const& key, std::string const& levelName) {
++            s_state = State{};
++            s_state.key = key;
++            s_state.levelName = levelName;
++            s_state.count = sectionCount();
++            s_state.sections.assign(static_cast<size_t>(s_state.count), Section{});
++            if (key.empty()) return;
++
++            auto file = readFile(key);
++            matjson::Value const& root = file;
++            matjson::Value const& layout = root["layouts"][std::to_string(s_state.count)];
++            auto best = layout["best"].asArray();
++            auto percent = layout["bestPercent"].asArray();
++            for (size_t i = 0; i < s_state.sections.size(); ++i) {
++                if (best && i < best.unwrap().size()) s_state.sections[i].best = best.unwrap()[i].asDouble().unwrapOr(-1.0);
++                if (percent && i < percent.unwrap().size()) s_state.sections[i].bestPercent = percent.unwrap()[i].asDouble().unwrapOr(0.0);
++            }
++        }
++
++        static void save() {
++            if (!s_state.dirty || s_state.key.empty()) return;
++            s_state.dirty = false;
++
++            auto root = readFile(s_state.key); // keep the records for other section counts
++            if (!root["layouts"].isObject()) root["layouts"] = matjson::Value::object();
++            auto best = matjson::Value::array();
++            auto percent = matjson::Value::array();
++            for (auto const& section : s_state.sections) {
++                best.push(section.best);
++                percent.push(section.bestPercent);
++            }
++            auto layout = matjson::Value::object();
++            layout["best"] = std::move(best);
++            layout["bestPercent"] = std::move(percent);
++            root["version"] = 1;
++            root["level"] = s_state.levelName;
++            root["layouts"][std::to_string(s_state.count)] = std::move(layout);
++
++            (void) asp::fs::createDirAll(splitsDir());
++            auto res = geode::utils::file::writeString(splitsDir() / fmt::format("{}.json", s_state.key), root.dump());
++            if (!res) geode::log::warn("Splits: couldn't save {}: {}", s_state.key, res.unwrapErr());
++        }
++
++        static int sectionAt(double percent) {
++            if (s_state.count <= 0) return 0;
++            int index = static_cast<int>(percent / (100.0 / s_state.count));
++            return std::clamp(index, 0, s_state.count - 1);
++        }
++
++        /// The player left section `index` (into the next one, or by finishing the level) at level time `time`.
++        static void finishSection(int index, double time) {
++            if (index < 0 || index >= s_state.count) return;
++            auto& section = s_state.sections[static_cast<size_t>(index)];
++            section.bestPercent = std::max(section.bestPercent, 100.0 / s_state.count * (index + 1));
++            if (!s_state.clean) return;
++
++            double took = time - s_state.enteredAt;
++            if (took <= 0.0) return;
++            section.last = took;
++            s_state.hasDelta = section.best >= 0.0;
++            s_state.lastDelta = s_state.hasDelta ? took - section.best : 0.0;
++            if (section.best < 0.0 || took < section.best) section.best = took;
++            s_state.dirty = true;
++        }
++
++        /// A new attempt (or a respawn) starts at `percent`.
++        static void startAt(double percent, double time, bool fromLevelStart) {
++            s_state.current = sectionAt(percent);
++            s_state.enteredAt = time;
++            double sectionStart = 100.0 / std::max(s_state.count, 1) * s_state.current;
++            s_state.clean = fromLevelStart || std::abs(percent - sectionStart) < 0.01;
++        }
++
++        static std::string formatSeconds(double seconds) {
++            if (seconds < 60.0) return fmt::format("{:.3f}", seconds);
++            int minutes = static_cast<int>(seconds / 60.0);
++            return fmt::format("{}:{:06.3f}", minutes, seconds - minutes * 60.0);
++        }
++
++        static void publish(PlayLayer* pl) {
++            auto& vars = labels::VariableManager::get();
++            if (!splitsEnabled() || !pl || s_state.sections.empty()) {
++                vars.setVariable("splitsText", rift::Value::from(std::string()));
++                return;
++            }
++
++            std::string text;
++            double size = 100.0 / s_state.count;
++            for (int i = 0; i < s_state.count; ++i) {
++                auto const& section = s_state.sections[static_cast<size_t>(i)];
++                std::string result = section.best >= 0.0
++                    ? formatSeconds(section.best)
++                    : fmt::format("best {:.1f}%", section.bestPercent);
++                if (!text.empty()) text += '\n';
++                text += fmt::format("{}{:.0f}-{:.0f}%  {}", i == s_state.current ? "> " : "", size * i, size * (i + 1), result);
++            }
++
++            double elapsed = std::max(pl->m_gameState.m_levelTime - s_state.enteredAt, 0.0);
++            double best = s_state.current >= 0 ? s_state.sections[static_cast<size_t>(s_state.current)].best : -1.0;
++            std::string deltaText = s_state.hasDelta ? fmt::format("{:+.3f}", s_state.lastDelta) : std::string();
++
++            vars.setVariable("splitsText", rift::Value::from(text));
++            vars.setVariable("splitCurrent", rift::Value::from(fmt::format("{}/{}", s_state.current + 1, s_state.count)));
++            vars.setVariable("splitTime", rift::Value::from(s_state.clean ? elapsed : 0.0));
++            vars.setVariable("splitBest", rift::Value::from(best));
++            vars.setVariable("splitDelta", rift::Value::from(s_state.lastDelta));
++            vars.setVariable("splitDeltaText", rift::Value::from(deltaText));
++        }
++
++        class $hack(Splits) {
++            void init() override {
++                config::setIfEmpty("labels.splits", false);
++                config::setIfEmpty("labels.splits.count", 10);
++                config::setIfEmpty("labels.splits.practice", false);
++
++                auto tab = gui::MenuTab::find("tab.labels");
++                tab->addToggle("labels.splits")
++                   ->setDescription()
++                   ->handleKeybinds()
++                   ->addOptions([](auto options) {
++                       options->addInputInt("labels.splits.count", 1, 100)
++                              ->setDescription()
++                              ->callback([](int) {
++                                  save();
++                                  if (utils::get<PlayLayer>()) load(s_state.key, s_state.levelName);
++                              });
++                       options->addToggle("labels.splits.practice")->setDescription();
++                       options->addButton("labels.splits.reset")
++                              ->setDescription()
++                              ->callback([] {
++                                  if (!utils::get<PlayLayer>() || s_state.key.empty()) {
++                                      geode::Notification::create(i18n::get_("labels.splits.msg.notinlevel"), geode::NotificationIcon::Warning)->show();
++                                      return;
++                                  }
++                                  for (auto& section : s_state.sections) section = Section{};
++                                  s_state.hasDelta = false;
++                                  s_state.dirty = true;
++                                  save();
++                                  geode::Notification::create(i18n::get_("labels.splits.msg.reset"), geode::NotificationIcon::Success)->show();
++                              });
++                   });
++            }
++
++            void update() override { publish(utils::get<PlayLayer>()); }
++
++            [[nodiscard]] const char* getId() const override { return "Splits"; }
++        };
++
++        REGISTER_HACK(Splits)
++
++        class $modify(SplitsPLHook, PlayLayer) {
++            bool splitsTracking() {
++                if (!splitsEnabled() || s_state.sections.empty()) return false;
++                return !m_isPracticeMode || config::get<"labels.splits.practice", bool>(false);
++            }
++
++            bool init(GJGameLevel* level, bool dontCreateObjects) {
++                load(splitsLevelKey(level), level ? std::string(level->m_levelName) : std::string());
++                return PlayLayer::init(level, dontCreateObjects);
++            }
++
++            void resetLevel() {
++                bool respawn = m_isPracticeMode && m_checkpointArray && m_checkpointArray->count() > 0;
++                PlayLayer::resetLevel();
++                double percent = utils::getActualProgress(this);
++                startAt(percent, m_gameState.m_levelTime, !respawn && m_startPosObject == nullptr && percent < 0.01);
++                if (!respawn) s_state.hasDelta = false;
++            }
++
++            void postUpdate(float dt) {
++                PlayLayer::postUpdate(dt);
++                if (!this->splitsTracking() || m_hasCompletedLevel || !m_player1 || m_player1->m_isDead) return;
++
++                double percent = utils::getActualProgress(this);
++                double time = m_gameState.m_levelTime;
++                int index = sectionAt(percent);
++                if (s_state.current < 0) startAt(percent, time, false);
++
++                if (index > s_state.current) {
++                    // a teleport can skip whole sections: only the one we came from can be timed
++                    finishSection(s_state.current, time);
++                    for (int skipped = s_state.current + 1; skipped < index; ++skipped) {
++                        auto& section = s_state.sections[static_cast<size_t>(skipped)];
++                        section.bestPercent = std::max(section.bestPercent, 100.0 / s_state.count * (skipped + 1));
++                    }
++                    s_state.clean = index == s_state.current + 1;
++                    s_state.current = index;
++                    s_state.enteredAt = time;
++                    save();
++                } else if (index < s_state.current) {
++                    // went backwards (a respawn the reset hook didn't see): this section can't be timed
++                    s_state.current = index;
++                    s_state.enteredAt = time;
++                    s_state.clean = false;
++                }
++
++                if (s_state.current >= 0) {
++                    auto& section = s_state.sections[static_cast<size_t>(s_state.current)];
++                    if (percent > section.bestPercent) {
++                        section.bestPercent = percent;
++                        s_state.dirty = true;
++                    }
++                }
++            }
++
++            void levelComplete() {
++                if (this->splitsTracking() && s_state.current >= 0) {
++                    finishSection(s_state.current, m_gameState.m_levelTime);
++                    save();
++                }
++                PlayLayer::levelComplete();
++            }
++
++            void onQuit() {
++                save();
++                PlayLayer::onQuit();
++                s_state = State{};
++            }
++        };
++    }
++}

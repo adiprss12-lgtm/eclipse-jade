@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:29 +0200
+Subject: [PATCH 05/34] Global: Free Window Resize, Unfocused FPS, Thread
+ Priority
+
+---
+ src/hacks/Global/WindowTweaks.cpp | 101 ++++++++++++++++++++++++++++++
+ 1 file changed, 101 insertions(+)
+ create mode 100644 src/hacks/Global/WindowTweaks.cpp
+
+diff --git a/src/hacks/Global/WindowTweaks.cpp b/src/hacks/Global/WindowTweaks.cpp
+new file mode 100644
+index 0000000..47e0c2c
+--- /dev/null
++++ b/src/hacks/Global/WindowTweaks.cpp
+@@ -0,0 +1,101 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/combo.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#ifdef GEODE_IS_WINDOWS
++#include <Windows.h>
++
++namespace eclipse::hacks::Global {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsWindowTweaks{
++        {"global.freeresize", "Free Window Resize"},
++        {"global.freeresize.desc", "Lets you resize and maximize the game window freely in windowed mode (Windows only)."},
++        {"global.threadpriority", "Thread Priority"},
++        {"global.threadpriority.desc", "Raises the priority of the game process so Windows schedules it ahead of background apps."},
++    };
++
++    static HWND getGameWindow() {
++        return WindowFromDC(wglGetCurrentDC());
++    }
++
++    /// Free Window Resize: lets the game window be resized/maximized freely while in windowed mode.
++    class $hack(FreeWindowResize) {
++        static void apply(bool enabled) {
++            HWND hwnd = getGameWindow();
++            if (!hwnd) return;
++
++            LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
++            // don't touch borderless/fullscreen windows
++            if (!(style & WS_CAPTION)) return;
++
++            LONG_PTR newStyle = enabled
++                ? (style | WS_THICKFRAME | WS_MAXIMIZEBOX)
++                : (style & ~(WS_THICKFRAME | WS_MAXIMIZEBOX));
++            if (newStyle == style) return;
++
++            SetWindowLongPtrW(hwnd, GWL_STYLE, newStyle);
++            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
++        }
++
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.global");
++            tab->addToggle("global.freeresize")
++               ->setDescription()
++               ->handleKeybinds()
++               ->callback([](bool enabled) { apply(enabled); });
++        }
++
++        void lateInit() override {
++            if (config::get<bool>("global.freeresize", false))
++                geode::queueInMainThread([] { apply(true); });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Free Window Resize"; }
++    };
++
++    REGISTER_HACK(FreeWindowResize)
++
++    /// Thread Priority: raises the priority of the game process and its main thread.
++    class $hack(ThreadPriority) {
++        static void apply(int value) {
++            DWORD processClass = NORMAL_PRIORITY_CLASS;
++            int threadPriority = THREAD_PRIORITY_NORMAL;
++            switch (value) {
++                case 1:
++                    processClass = ABOVE_NORMAL_PRIORITY_CLASS;
++                    threadPriority = THREAD_PRIORITY_ABOVE_NORMAL;
++                    break;
++                case 2:
++                    processClass = HIGH_PRIORITY_CLASS;
++                    threadPriority = THREAD_PRIORITY_HIGHEST;
++                    break;
++                default: break;
++            }
++
++            SetPriorityClass(GetCurrentProcess(), processClass);
++            // init/callbacks run on the main (render) thread
++            SetThreadPriority(GetCurrentThread(), threadPriority);
++        }
++
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.global");
++            config::setIfEmpty("global.threadpriority", 0);
++            tab->addCombo("global.threadpriority", {"Normal", "Above Normal", "High"}, 0)
++               ->setDescription()
++               ->callback([](int value) { apply(value); });
++        }
++
++        void lateInit() override {
++            auto value = config::get<int>("global.threadpriority", 0);
++            if (value != 0) geode::queueInMainThread([value] { apply(value); });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Thread Priority"; }
++    };
++
++    REGISTER_HACK(ThreadPriority)
++}
++#endif

@@ -1,0 +1,567 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:29 +0200
+Subject: [PATCH 06/34] Global: Custom Background
+
+---
+ src/hacks/Global/CustomBackground.cpp | 551 ++++++++++++++++++++++++++
+ 1 file changed, 551 insertions(+)
+ create mode 100644 src/hacks/Global/CustomBackground.cpp
+
+diff --git a/src/hacks/Global/CustomBackground.cpp b/src/hacks/Global/CustomBackground.cpp
+new file mode 100644
+index 0000000..7bfd571
+--- /dev/null
++++ b/src/hacks/Global/CustomBackground.cpp
+@@ -0,0 +1,551 @@
++#include <asp/fs/fs.hpp>
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/button.hpp>
++#include <modules/gui/components/input-text.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <cctype>
++#include <cstring>
++
++namespace eclipse::hacks::Global {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsCustomBackground{
++        {"global.custombg", "Custom Background"},
++        {"global.custombg.desc", "Shows your own image or animated GIF behind every menu, stretched to fill the whole screen."},
++        {"global.custombg.path", "Image / GIF Path"},
++        {"global.custombg.pick", "Choose Image or GIF"},
++    };
++
++    /// Custom Background: draws your own image or animated GIF behind every menu, stretched to fill
++    /// the whole screen. GD's own menu backgrounds (the gradient and the main menu's animated scene)
++    /// are hidden while it is active.
++
++    namespace custombg {
++        /* ---------- minimal GIF decoder (GIF87a / GIF89a, all disposal modes, interlacing) ---------- */
++
++        struct GifImage {
++            int width = 0;
++            int height = 0;
++            std::vector<std::vector<uint8_t>> frames; // RGBA8888, top row first
++            std::vector<float> delays;                // seconds
++        };
++
++        static bool decodeLzw(uint8_t const* data, size_t size, int minCodeSize, std::vector<uint8_t>& out, size_t expected) {
++            if (minCodeSize < 2 || minCodeSize > 8) return false;
++
++            int const clearCode = 1 << minCodeSize;
++            int const endCode = clearCode + 1;
++            int codeSize = minCodeSize + 1;
++            int nextCode = endCode + 1;
++
++            std::array<uint16_t, 4096> prefix{};
++            std::array<uint8_t, 4096> suffix{};
++            std::array<uint8_t, 4097> stack{};
++            for (int i = 0; i < clearCode; ++i) {
++                prefix[i] = 0xFFFF;
++                suffix[i] = static_cast<uint8_t>(i);
++            }
++
++            int prevCode = -1;
++            uint8_t firstChar = 0;
++            uint32_t bitBuffer = 0;
++            int bitCount = 0;
++            size_t pos = 0;
++
++            out.clear();
++            out.reserve(expected);
++
++            while (out.size() < expected) {
++                while (bitCount < codeSize) {
++                    if (pos >= size) return !out.empty();
++                    bitBuffer |= static_cast<uint32_t>(data[pos++]) << bitCount;
++                    bitCount += 8;
++                }
++                int code = static_cast<int>(bitBuffer & ((1u << codeSize) - 1));
++                bitBuffer >>= codeSize;
++                bitCount -= codeSize;
++
++                if (code == clearCode) {
++                    codeSize = minCodeSize + 1;
++                    nextCode = endCode + 1;
++                    prevCode = -1;
++                    continue;
++                }
++                if (code == endCode) break;
++
++                if (prevCode == -1) {
++                    if (code >= clearCode) return false;
++                    out.push_back(static_cast<uint8_t>(code));
++                    prevCode = code;
++                    firstChar = static_cast<uint8_t>(code);
++                    continue;
++                }
++
++                int const inCode = code;
++                size_t sp = 0;
++                if (code >= nextCode) {
++                    // KwKwK: the code being defined right now
++                    if (code > nextCode) return false;
++                    stack[sp++] = firstChar;
++                    code = prevCode;
++                }
++                while (code >= clearCode) {
++                    if (sp >= stack.size() - 1 || code >= 4096) return false;
++                    stack[sp++] = suffix[code];
++                    code = prefix[code];
++                }
++                firstChar = static_cast<uint8_t>(code);
++                stack[sp++] = firstChar;
++
++                if (nextCode < 4096) {
++                    prefix[nextCode] = static_cast<uint16_t>(prevCode);
++                    suffix[nextCode] = firstChar;
++                    ++nextCode;
++                    if (nextCode == (1 << codeSize) && codeSize < 12) ++codeSize;
++                }
++
++                while (sp > 0) out.push_back(stack[--sp]);
++                prevCode = inCode;
++            }
++
++            if (out.size() > expected) out.resize(expected);
++            return true;
++        }
++
++        static std::vector<int> interlacedRows(int height) {
++            std::vector<int> rows;
++            rows.reserve(height);
++            for (int y = 0; y < height; y += 8) rows.push_back(y);
++            for (int y = 4; y < height; y += 8) rows.push_back(y);
++            for (int y = 2; y < height; y += 4) rows.push_back(y);
++            for (int y = 1; y < height; y += 2) rows.push_back(y);
++            return rows;
++        }
++
++        static bool decodeGif(std::vector<uint8_t> const& data, GifImage& gif) {
++            constexpr size_t MAX_TOTAL_BYTES = 256ull * 1024 * 1024; // keep memory use sane for huge GIFs
++            constexpr size_t MAX_FRAMES = 1000;
++
++            size_t pos = 0;
++            auto has = [&](size_t n) { return pos + n <= data.size(); };
++            auto u8 = [&]() -> uint8_t { return data[pos++]; };
++            auto u16 = [&]() -> int {
++                int v = data[pos] | (data[pos + 1] << 8);
++                pos += 2;
++                return v;
++            };
++            auto skipSubBlocks = [&]() {
++                while (has(1)) {
++                    uint8_t len = u8();
++                    if (len == 0) return;
++                    if (!has(len)) {
++                        pos = data.size();
++                        return;
++                    }
++                    pos += len;
++                }
++            };
++
++            if (!has(13)) return false;
++            if (std::memcmp(data.data(), "GIF87a", 6) != 0 && std::memcmp(data.data(), "GIF89a", 6) != 0) return false;
++            pos = 6;
++
++            gif.width = u16();
++            gif.height = u16();
++            uint8_t screenFlags = u8();
++            pos += 2; // background color index, pixel aspect ratio
++            if (gif.width <= 0 || gif.height <= 0 || gif.width > 4096 || gif.height > 4096) return false;
++
++            std::vector<uint8_t> globalPalette;
++            if (screenFlags & 0x80) {
++                size_t size = 3u * (1u << ((screenFlags & 0x07) + 1));
++                if (!has(size)) return false;
++                globalPalette.assign(data.begin() + pos, data.begin() + pos + size);
++                pos += size;
++            }
++
++            size_t const canvasBytes = static_cast<size_t>(gif.width) * gif.height * 4;
++            std::vector<uint8_t> canvas(canvasBytes, 0);
++            std::vector<uint8_t> previous;
++            std::vector<uint8_t> localPalette;
++            std::vector<uint8_t> lzwData;
++            std::vector<uint8_t> indices;
++
++            int disposal = 0;
++            bool transparent = false;
++            int transparentIndex = 0;
++            int delayCs = 0;
++
++            while (has(1)) {
++                uint8_t block = u8();
++                if (block == 0x3B) break; // trailer
++
++                if (block == 0x21) { // extension
++                    if (!has(1)) break;
++                    uint8_t label = u8();
++                    if (label == 0xF9 && has(1)) { // graphic control extension
++                        uint8_t blockSize = u8();
++                        if (blockSize >= 4 && has(blockSize)) {
++                            uint8_t flags = data[pos];
++                            disposal = (flags >> 2) & 0x07;
++                            transparent = (flags & 0x01) != 0;
++                            delayCs = data[pos + 1] | (data[pos + 2] << 8);
++                            transparentIndex = data[pos + 3];
++                            pos += blockSize;
++                        } else {
++                            pos = std::min(pos + blockSize, data.size());
++                        }
++                    }
++                    skipSubBlocks();
++                    continue;
++                }
++
++                if (block != 0x2C) break; // unknown block: stop here, keep what we have
++
++                // image descriptor
++                if (!has(9)) break;
++                int left = u16(), top = u16(), width = u16(), height = u16();
++                uint8_t imageFlags = u8();
++
++                std::vector<uint8_t> const* palette = &globalPalette;
++                if (imageFlags & 0x80) {
++                    size_t size = 3u * (1u << ((imageFlags & 0x07) + 1));
++                    if (!has(size)) break;
++                    localPalette.assign(data.begin() + pos, data.begin() + pos + size);
++                    pos += size;
++                    palette = &localPalette;
++                }
++                bool interlaced = (imageFlags & 0x40) != 0;
++
++                if (!has(1)) break;
++                int minCodeSize = u8();
++
++                lzwData.clear();
++                while (has(1)) {
++                    uint8_t len = u8();
++                    if (len == 0) break;
++                    if (!has(len)) {
++                        pos = data.size();
++                        break;
++                    }
++                    lzwData.insert(lzwData.end(), data.begin() + pos, data.begin() + pos + len);
++                    pos += len;
++                }
++
++                size_t const pixelCount = static_cast<size_t>(width) * height;
++                if (pixelCount == 0 || palette->empty() ||
++                    !decodeLzw(lzwData.data(), lzwData.size(), minCodeSize, indices, pixelCount)) {
++                    disposal = 0;
++                    transparent = false;
++                    delayCs = 0;
++                    continue;
++                }
++
++                if (disposal == 3) previous = canvas;
++
++                std::vector<int> rowOrder;
++                if (interlaced) rowOrder = interlacedRows(height);
++
++                for (int row = 0; row < height; ++row) {
++                    int y = top + (interlaced ? rowOrder[row] : row);
++                    if (y < 0 || y >= gif.height) continue;
++                    for (int x = 0; x < width; ++x) {
++                        size_t i = static_cast<size_t>(row) * width + x;
++                        if (i >= indices.size()) break;
++                        int index = indices[i];
++                        if (transparent && index == transparentIndex) continue;
++                        if (static_cast<size_t>(index) * 3 + 2 >= palette->size()) continue;
++                        int cx = left + x;
++                        if (cx < 0 || cx >= gif.width) continue;
++                        uint8_t* px = &canvas[(static_cast<size_t>(y) * gif.width + cx) * 4];
++                        px[0] = (*palette)[index * 3];
++                        px[1] = (*palette)[index * 3 + 1];
++                        px[2] = (*palette)[index * 3 + 2];
++                        px[3] = 255;
++                    }
++                }
++
++                gif.frames.push_back(canvas);
++                // browsers treat 0-1 centiseconds as "as fast as possible" and show it at 10 fps
++                gif.delays.push_back(delayCs <= 1 ? 0.1f : static_cast<float>(delayCs) / 100.f);
++
++                if (gif.frames.size() >= MAX_FRAMES || gif.frames.size() * canvasBytes >= MAX_TOTAL_BYTES)
++                    break;
++
++                // dispose of the frame before drawing the next one
++                if (disposal == 2) {
++                    for (int y = std::max(top, 0); y < std::min(top + height, gif.height); ++y) {
++                        for (int x = std::max(left, 0); x < std::min(left + width, gif.width); ++x) {
++                            std::memset(&canvas[(static_cast<size_t>(y) * gif.width + x) * 4], 0, 4);
++                        }
++                    }
++                } else if (disposal == 3 && !previous.empty()) {
++                    canvas = previous;
++                }
++
++                disposal = 0;
++                transparent = false;
++                delayCs = 0;
++            }
++
++            return !gif.frames.empty();
++        }
++
++        /* ---------- loaded background (shared by every menu) ---------- */
++
++        struct LoadedBackground {
++            std::string path;
++            std::vector<cocos2d::CCTexture2D*> frames; // retained
++            std::vector<float> delays;
++            bool valid = false;
++        };
++
++        static LoadedBackground s_loaded;
++
++        static void releaseLoaded() {
++            for (auto* texture : s_loaded.frames) texture->release();
++            s_loaded = LoadedBackground{};
++        }
++
++        static bool isGifPath(std::string const& path) {
++            if (path.size() < 4) return false;
++            auto ext = path.substr(path.size() - 4);
++            std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return std::tolower(c); });
++            return ext == ".gif";
++        }
++
++        /// Loads (or reuses) the background at `path`. Returns whether it is usable.
++        static bool loadBackground(std::string const& path) {
++            if (s_loaded.path == path) return s_loaded.valid;
++
++            releaseLoaded();
++            s_loaded.path = path;
++            if (path.empty() || !asp::fs::Path(path).exists()) return false;
++
++            if (isGifPath(path)) {
++                auto bytes = geode::utils::file::readBinary(asp::fs::Path(path));
++                if (!bytes) return false;
++
++                GifImage gif;
++                if (!decodeGif(bytes.unwrap(), gif)) {
++                    geode::log::warn("Custom Background: couldn't decode GIF {}", path);
++                    return false;
++                }
++
++                for (size_t i = 0; i < gif.frames.size(); ++i) {
++                    auto* texture = new cocos2d::CCTexture2D();
++                    bool ok = texture->initWithData(
++                        gif.frames[i].data(), cocos2d::kCCTexture2DPixelFormat_RGBA8888,
++                        static_cast<unsigned int>(gif.width), static_cast<unsigned int>(gif.height),
++                        cocos2d::CCSize(static_cast<float>(gif.width), static_cast<float>(gif.height))
++                    );
++                    if (!ok) {
++                        texture->release();
++                        continue;
++                    }
++                    s_loaded.frames.push_back(texture); // keeps the reference from `new`
++                    s_loaded.delays.push_back(gif.delays[i]);
++                }
++            } else {
++                // PNG / JPG: let cocos load it (and cache the texture)
++                auto* sprite = cocos2d::CCSprite::create(path.c_str());
++                if (sprite && sprite->getTexture()) {
++                    auto* texture = sprite->getTexture();
++                    texture->retain();
++                    s_loaded.frames.push_back(texture);
++                    s_loaded.delays.push_back(0.1f);
++                }
++            }
++
++            s_loaded.valid = !s_loaded.frames.empty();
++            return s_loaded.valid;
++        }
++
++        /* ---------- the background node ---------- */
++
++        class BackgroundNode : public cocos2d::CCSprite {
++        public:
++            static BackgroundNode* create() {
++                if (!s_loaded.valid) return nullptr;
++                auto* ret = new BackgroundNode();
++                if (ret->initWithTexture(s_loaded.frames.front())) {
++                    ret->autorelease();
++                    ret->m_path = s_loaded.path;
++                    ret->scheduleUpdate();
++                    return ret;
++                }
++                delete ret;
++                return nullptr;
++            }
++
++            void update(float dt) override {
++                if (s_loaded.path != m_path || s_loaded.frames.size() < 2) return;
++                m_elapsed += dt;
++                size_t const count = s_loaded.frames.size();
++                float delay = std::max(s_loaded.delays[m_frame], 0.02f);
++                bool changed = false;
++                while (m_elapsed >= delay) {
++                    m_elapsed -= delay;
++                    m_frame = (m_frame + 1) % count;
++                    delay = std::max(s_loaded.delays[m_frame], 0.02f);
++                    changed = true;
++                }
++                if (changed) this->setTexture(s_loaded.frames[m_frame]);
++            }
++
++            /// Stretch to cover the whole screen, whatever the image's aspect ratio.
++            void fitToScreen() {
++                auto winSize = utils::get<cocos2d::CCDirector>()->getWinSize();
++                auto size = this->getContentSize();
++                if (size.width <= 0.f || size.height <= 0.f) return;
++                this->setAnchorPoint({0.f, 0.f});
++                this->setPosition({0.f, 0.f});
++                this->setScaleX(winSize.width / size.width);
++                this->setScaleY(winSize.height / size.height);
++            }
++
++            std::string const& path() const { return m_path; }
++
++        private:
++            std::string m_path;
++            size_t m_frame = 0;
++            float m_elapsed = 0.f;
++        };
++
++        /* ---------- applying it to menu scenes ---------- */
++
++        struct TransitionAccess : cocos2d::CCTransitionScene {
++            static cocos2d::CCScene* inScene(cocos2d::CCTransitionScene* t) {
++                return static_cast<TransitionAccess*>(t)->m_pInScene;
++            }
++            static cocos2d::CCScene* outScene(cocos2d::CCTransitionScene* t) {
++                return static_cast<TransitionAccess*>(t)->m_pOutScene;
++            }
++        };
++
++        static cocos2d::CCTexture2D* gradientTexture() {
++            static cocos2d::CCTexture2D* s_texture = nullptr;
++            if (!s_texture) {
++                if (auto* sprite = cocos2d::CCSprite::create("GJ_gradientBG.png")) {
++                    s_texture = sprite->getTexture();
++                    if (s_texture) s_texture->retain(); // keep the pointer unique for comparisons
++                }
++            }
++            return s_texture;
++        }
++
++        /// Hides/shows GD's own menu backgrounds: the blue gradient sprite and the main menu's MenuGameLayer.
++        static void setGameBackgroundsHidden(cocos2d::CCNode* node, bool hide, cocos2d::CCTexture2D* gradient, int depth = 0) {
++            if (!node || depth > 3 || !node->getChildren()) return;
++            for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++                if (geode::cast::typeinfo_cast<BackgroundNode*>(child)) continue;
++                if (geode::cast::typeinfo_cast<MenuGameLayer*>(child)) {
++                    child->setVisible(!hide);
++                    continue;
++                }
++                if (auto* sprite = geode::cast::typeinfo_cast<cocos2d::CCSprite*>(child)) {
++                    if (gradient && sprite->getTexture() == gradient) {
++                        sprite->setVisible(!hide);
++                        continue;
++                    }
++                }
++                if (geode::cast::typeinfo_cast<cocos2d::CCSpriteBatchNode*>(child)) continue;
++                if (child->getChildrenCount() > 300) continue;
++                setGameBackgroundsHidden(child, hide, gradient, depth + 1);
++            }
++        }
++
++        static void applyToScene(cocos2d::CCScene* scene, bool ready) {
++            if (!scene || !scene->getChildren()) return;
++
++            // never touch gameplay or the editor
++            bool gameplay = false;
++            for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(scene->getChildren())) {
++                if (geode::cast::typeinfo_cast<GJBaseGameLayer*>(child)) {
++                    gameplay = true;
++                    break;
++                }
++            }
++
++            auto* existing = geode::cast::typeinfo_cast<BackgroundNode*>(scene->getChildByID("custom-background"_spr));
++            bool show = ready && !gameplay;
++
++            if (!show && !existing) return; // nothing to do (and nothing to undo)
++
++            if (existing && (!show || existing->path() != s_loaded.path)) {
++                existing->removeFromParent();
++                existing = nullptr;
++            }
++
++            if (show && !existing) {
++                existing = BackgroundNode::create();
++                if (existing) {
++                    existing->setID("custom-background"_spr);
++                    scene->addChild(existing, -100000);
++                }
++            }
++
++            if (existing) existing->fitToScreen();
++            setGameBackgroundsHidden(scene, existing != nullptr, gradientTexture());
++        }
++    }
++
++    class $hack(CustomBackground) {
++        static void pickImage() {
++            geode::utils::file::FilePickOptions::Filter filter;
++            filter.description = "Images and GIFs (*.png, *.jpg, *.gif)";
++            filter.files.insert("*.png");
++            filter.files.insert("*.jpg");
++            filter.files.insert("*.jpeg");
++            filter.files.insert("*.gif");
++
++            geode::async::spawn(
++                geode::utils::file::pick(
++                    geode::utils::file::PickMode::OpenFile,
++                    {geode::Mod::get()->getSaveDir(), {filter}}
++                ),
++                [](geode::Result<std::optional<asp::fs::Path>> res) {
++                    auto path = std::move(res).unwrapOrDefault().value_or("");
++                    if (path.empty() || !path.exists()) return;
++                    config::set<std::string>("global.custombg.path", std::string(path.view()));
++                }
++            );
++        }
++
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.global");
++            config::setIfEmpty<std::string>("global.custombg.path", "");
++
++            tab->addToggle("global.custombg")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputText("global.custombg.path");
++                   options->addButton("global.custombg.pick")->callback(pickImage);
++               });
++        }
++
++        void update() override {
++            auto* scene = utils::get<cocos2d::CCDirector>()->getRunningScene();
++            if (!scene) return;
++
++            bool ready = false;
++            if (config::get<"global.custombg", bool>(false))
++                ready = custombg::loadBackground(config::get<"global.custombg.path", std::string>(""));
++
++            if (auto* transition = geode::cast::typeinfo_cast<cocos2d::CCTransitionScene*>(scene)) {
++                custombg::applyToScene(custombg::TransitionAccess::inScene(transition), ready);
++                custombg::applyToScene(custombg::TransitionAccess::outScene(transition), ready);
++            } else {
++                custombg::applyToScene(scene, ready);
++            }
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Custom Background"; }
++    };
++
++    REGISTER_HACK(CustomBackground)
++}

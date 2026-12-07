@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 08/34] Global: Potato Mode, Particle Rate
+
+---
+ src/hacks/Global/Optimize.cpp | 94 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 94 insertions(+)
+ create mode 100644 src/hacks/Global/Optimize.cpp
+
+diff --git a/src/hacks/Global/Optimize.cpp b/src/hacks/Global/Optimize.cpp
+new file mode 100644
+index 0000000..3924daa
+--- /dev/null
++++ b/src/hacks/Global/Optimize.cpp
+@@ -0,0 +1,94 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/float-toggle.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/CCParticleSystem.hpp>
++
++namespace eclipse::hacks::Global {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsOptimize{
++        {"global.potatomode", "Potato Mode"},
++        {"global.potatomode.desc", "Turns on every performance option at once (No Particles, No Glow, No Shaders, Auto LDM, Particle Rate). Turning it off restores your previous settings."},
++        {"global.particlerate", "Particle Rate"},
++        {"global.particlerate.desc", "Scales how many particles every particle effect emits. 0.5 = half as many."},
++    };
++
++    /// Potato Mode: one switch that turns on every performance option (No Particles incl. custom/misc,
++    /// No Object Glow, No Shaders, Auto LDM, half particle rate). Turning it off restores your previous settings.
++    class $hack(PotatoMode) {
++        static constexpr std::array BOOL_KEYS = std::to_array<std::string_view>({
++            "level.noparticles", "level.noparticles.nomiscparticles", "level.noparticles.nocustomparticles",
++            "level.noglow", "level.noshader", "level.autoldm", "global.particlerate.toggle"
++        });
++
++        static void apply(bool enabled) {
++            if (enabled) {
++                // remember the current values so they can be restored later
++                auto saved = matjson::Value::object();
++                for (auto key : BOOL_KEYS)
++                    saved.set(key, config::get<bool>(key, false));
++                saved.set("global.particlerate", config::get<float>("global.particlerate", 1.f));
++                config::set("global.potatomode.saved", saved);
++
++                for (auto key : BOOL_KEYS)
++                    config::set(key, true);
++                config::set("global.particlerate", 0.5f);
++                return;
++            }
++
++            auto savedRes = config::getStorage().get("global.potatomode.saved");
++            if (!savedRes) return; // nothing to restore
++            auto saved = savedRes.unwrap(); // copy, since config::set below may modify the storage
++
++            for (auto key : BOOL_KEYS) {
++                auto value = saved.get(key);
++                config::set(key, value ? value.unwrap().asBool().unwrapOr(false) : false);
++            }
++            if (auto rate = saved.get("global.particlerate"))
++                config::set("global.particlerate", static_cast<float>(rate.unwrap().asDouble().unwrapOr(1.0)));
++            config::erase("global.potatomode.saved");
++        }
++
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.global");
++            tab->addToggle("global.potatomode")
++               ->setDescription()
++               ->handleKeybinds()
++               ->callback(apply);
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Potato Mode"; }
++    };
++
++    REGISTER_HACK(PotatoMode)
++
++    /// Particle Rate: scales how many particles every particle system emits (0.5 = half as many).
++    class $hack(ParticleRate) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.global");
++            config::setIfEmpty("global.particlerate", 0.5f);
++            tab->addFloatToggle("global.particlerate", 0.f, 1.f, "%.2fx")
++               ->setDescription()
++               ->handleKeybinds();
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Particle Rate"; }
++    };
++
++    REGISTER_HACK(ParticleRate)
++
++    class $modify(ParticleRatePSHook, cocos2d::CCParticleSystem) {
++        ADD_HOOKS_DELEGATE("global.particlerate.toggle")
++
++        void update(float dt) override {
++            auto rate = std::clamp(config::get<"global.particlerate", double>(0.5), 0.0, 1.0);
++            auto original = m_fEmissionRate;
++            m_fEmissionRate = static_cast<float>(original * rate);
++            CCParticleSystem::update(dt);
++            m_fEmissionRate = original;
++        }
++    };
++}

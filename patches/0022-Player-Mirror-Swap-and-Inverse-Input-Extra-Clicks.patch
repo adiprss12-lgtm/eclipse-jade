@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 22/34] Player: Mirror, Swap and Inverse Input, Extra Clicks
+
+---
+ src/hacks/Player/InputMods.cpp | 106 +++++++++++++++++++++++++++++++++
+ 1 file changed, 106 insertions(+)
+ create mode 100644 src/hacks/Player/InputMods.cpp
+
+diff --git a/src/hacks/Player/InputMods.cpp b/src/hacks/Player/InputMods.cpp
+new file mode 100644
+index 0000000..971a34f
+--- /dev/null
++++ b/src/hacks/Player/InputMods.cpp
+@@ -0,0 +1,106 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/int-toggle.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/GJBaseGameLayer.hpp>
++#include <Geode/modify/PlayLayer.hpp>
++
++namespace eclipse::hacks::Player {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsInputMods{
++        {"player.mirrorinputs", "Mirror Inputs"},
++        {"player.mirrorinputs.desc", "In 2-player levels, every input is sent to both players."},
++        {"player.swapinputs", "Swap Player Input"},
++        {"player.swapinputs.desc", "In 2-player levels, swaps player 1 and player 2 controls."},
++        {"player.inverseinputs", "Inverse Input"},
++        {"player.inverseinputs.desc", "Pressing releases and releasing presses, so the player holds by default."},
++        {"player.extraclicks", "Extra Clicks"},
++    };
++
++    static constexpr std::array INPUT_MOD_KEYS = std::to_array<std::string_view>({
++        "player.mirrorinputs", "player.swapinputs", "player.inverseinputs", "player.extraclicks.toggle"
++    });
++
++    static bool anyInputModEnabled() {
++        return std::ranges::any_of(INPUT_MOD_KEYS, [](auto key) { return config::get<bool>(key, false); });
++    }
++
++    /// Input modifiers:
++    /// - Mirror Inputs: in 2-player levels, every input is sent to both players
++    /// - Swap Player Input: in 2-player levels, player 1 and player 2 controls are swapped
++    /// - Inverse Input: pressing releases and releasing presses (the player "holds" by default)
++    /// - Extra Clicks: every press is followed by N extra release+press pairs
++    class $hack(InputMods) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.player");
++            config::setIfEmpty("player.extraclicks", 1);
++
++            tab->addToggle("player.mirrorinputs")->markCheat()->setDescription()->handleKeybinds();
++            tab->addToggle("player.swapinputs")->markCheat()->setDescription()->handleKeybinds();
++            tab->addToggle("player.inverseinputs")->markCheat()->setDescription()->handleKeybinds();
++            tab->addIntToggle("player.extraclicks", 1, 10)->handleKeybinds();
++        }
++
++        [[nodiscard]] bool isCheating() const override { return anyInputModEnabled(); }
++        [[nodiscard]] const char* getId() const override { return "Input Mods"; }
++    };
++
++    REGISTER_HACK(InputMods)
++
++    static bool s_bypassInputMods = false;
++
++    class $modify(InputModsGJBGLHook, GJBaseGameLayer) {
++        static void onModify(auto& self) {
++            auto hook = self.getHook("GJBaseGameLayer::handleButton").unwrapOrDefault();
++            if (!hook) return;
++
++            hook->setAutoEnable(anyInputModEnabled());
++            for (auto key : INPUT_MOD_KEYS) {
++                config::addDelegate(key, [hook] { (void) hook->toggle(anyInputModEnabled()); });
++            }
++        }
++
++        void sendInput(bool down, int button, bool isPlayer1) {
++            GJBaseGameLayer::handleButton(down, button, isPlayer1);
++
++            if (!down || !config::get<"player.extraclicks.toggle", bool>(false)) return;
++            int extra = std::clamp(config::get<"player.extraclicks", int>(1), 0, 10);
++            for (int i = 0; i < extra; ++i) {
++                GJBaseGameLayer::handleButton(false, button, isPlayer1);
++                GJBaseGameLayer::handleButton(true, button, isPlayer1);
++            }
++        }
++
++        void handleButton(bool down, int button, bool isPlayer1) {
++            if (s_bypassInputMods) return GJBaseGameLayer::handleButton(down, button, isPlayer1);
++
++            bool twoPlayer = m_levelSettings && m_levelSettings->m_twoPlayerMode;
++
++            if (twoPlayer && config::get<"player.swapinputs", bool>(false))
++                isPlayer1 = !isPlayer1;
++            if (config::get<"player.inverseinputs", bool>(false))
++                down = !down;
++
++            this->sendInput(down, button, isPlayer1);
++            if (twoPlayer && config::get<"player.mirrorinputs", bool>(false))
++                this->sendInput(down, button, !isPlayer1);
++        }
++    };
++
++    class $modify(InputModsPLHook, PlayLayer) {
++        void resetLevel() {
++            PlayLayer::resetLevel();
++            if (!config::get<"player.inverseinputs", bool>(false)) return;
++
++            // with inverted input, "not touching anything" means holding jump
++            s_bypassInputMods = true;
++            this->handleButton(true, 1, true);
++            if (m_levelSettings && m_levelSettings->m_twoPlayerMode)
++                this->handleButton(true, 1, false);
++            s_bypassInputMods = false;
++        }
++    };
++}

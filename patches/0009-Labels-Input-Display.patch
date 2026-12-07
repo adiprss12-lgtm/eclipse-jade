@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 09/34] Labels: Input Display
+
+---
+ src/hacks/Labels/InputDisplay.cpp | 147 ++++++++++++++++++++++++++++++
+ 1 file changed, 147 insertions(+)
+ create mode 100644 src/hacks/Labels/InputDisplay.cpp
+
+diff --git a/src/hacks/Labels/InputDisplay.cpp b/src/hacks/Labels/InputDisplay.cpp
+new file mode 100644
+index 0000000..6386d1c
+--- /dev/null
++++ b/src/hacks/Labels/InputDisplay.cpp
+@@ -0,0 +1,147 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/color.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/color.hpp>
++#include <modules/gui/components/combo.hpp>
++#include <modules/gui/components/input-float.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++namespace eclipse::hacks::Labels {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsInputDisplay{
++        {"labels.inputdisplay", "Input Display"},
++        {"labels.inputdisplay.desc", "Shows left / jump / right buttons on screen and lights them up while held."},
++        {"labels.inputdisplay.corner", "Position"},
++        {"labels.inputdisplay.scale", "Scale"},
++        {"labels.inputdisplay.p2", "Show Player 2"},
++        {"labels.inputdisplay.pressed", "Pressed Color"},
++        {"labels.inputdisplay.released", "Released Color"},
++    };
++
++    /// On-screen display of the left / jump / right buttons, lit up while held.
++    class InputDisplayNode : public cocos2d::CCNode {
++    public:
++        static InputDisplayNode* create() {
++            auto ret = new InputDisplayNode();
++            if (ret->init()) {
++                ret->autorelease();
++                return ret;
++            }
++            delete ret;
++            return nullptr;
++        }
++
++        bool init() override {
++            if (!CCNode::init()) return false;
++            constexpr std::array<char const*, 3> symbols = {"<", "^", ">"};
++
++            for (int row = 0; row < 2; ++row) {
++                for (int col = 0; col < 3; ++col) {
++                    auto* box = cocos2d::CCLayerColor::create({255, 255, 255, 60}, BOX_SIZE, BOX_SIZE);
++                    box->setPosition({col * (BOX_SIZE + GAP), (1 - row) * (BOX_SIZE + GAP)});
++                    auto* label = cocos2d::CCLabelBMFont::create(symbols[col], "chatFont.fnt");
++                    label->setPosition({BOX_SIZE / 2.f, BOX_SIZE / 2.f});
++                    box->addChild(label);
++                    this->addChild(box);
++                    m_boxes[row][col] = box;
++                }
++            }
++
++            this->setContentSize({3 * BOX_SIZE + 2 * GAP, 2 * BOX_SIZE + GAP});
++            return true;
++        }
++
++        void setPressed(int row, int col, bool pressed, cocos2d::ccColor4B const& on, cocos2d::ccColor4B const& off) {
++            auto* box = m_boxes[row][col];
++            auto const& color = pressed ? on : off;
++            box->setColor({color.r, color.g, color.b});
++            box->setOpacity(color.a);
++        }
++
++        void setRowVisible(int row, bool visible) {
++            for (auto* box : m_boxes[row]) box->setVisible(visible);
++        }
++
++        static constexpr float BOX_SIZE = 22.f;
++        static constexpr float GAP = 3.f;
++
++    private:
++        std::array<std::array<cocos2d::CCLayerColor*, 3>, 2> m_boxes{};
++    };
++
++    class $hack(InputDisplay) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.labels");
++            config::setIfEmpty("labels.inputdisplay.scale", 1.f);
++            config::setIfEmpty("labels.inputdisplay.corner", 2);
++            config::setIfEmpty("labels.inputdisplay.p2", true);
++            config::setIfEmpty("labels.inputdisplay.pressed", gui::Color(0.3f, 1.f, 0.4f, 0.8f));
++            config::setIfEmpty("labels.inputdisplay.released", gui::Color(1.f, 1.f, 1.f, 0.25f));
++
++            tab->addToggle("labels.inputdisplay")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addCombo("labels.inputdisplay.corner", {"Top Left", "Top Right", "Bottom Left", "Bottom Right"}, 2);
++                   options->addInputFloat("labels.inputdisplay.scale", 0.1f, 5.f, "%.2fx");
++                   options->addToggle("labels.inputdisplay.p2");
++                   options->addColorComponent("labels.inputdisplay.pressed", true);
++                   options->addColorComponent("labels.inputdisplay.released", true);
++               });
++        }
++
++        void update() override {
++            auto* pl = utils::get<PlayLayer>();
++            if (!pl) return;
++
++            auto* uiMenu = utils::getEclipseUILayer();
++            if (!uiMenu) return;
++
++            auto* node = static_cast<InputDisplayNode*>(uiMenu->getChildByID("input-display"_spr));
++            bool enabled = config::get<"labels.inputdisplay", bool>(false);
++
++            if (!enabled) {
++                if (node) node->setVisible(false);
++                return;
++            }
++
++            if (!node) {
++                node = InputDisplayNode::create();
++                node->setID("input-display"_spr);
++                uiMenu->addChild(node, 999);
++            }
++            node->setVisible(true);
++
++            // layout
++            auto winSize = utils::get<cocos2d::CCDirector>()->getWinSize();
++            float scale = static_cast<float>(config::get<"labels.inputdisplay.scale", double>(1.0));
++            int corner = config::get<"labels.inputdisplay.corner", int>(2);
++            auto size = node->getContentSize() * scale;
++            constexpr float margin = 8.f;
++            float x = (corner == 1 || corner == 3) ? winSize.width - size.width - margin : margin;
++            float y = (corner == 0 || corner == 1) ? winSize.height - size.height - margin : margin;
++            node->setScale(scale);
++            node->setAnchorPoint({0.f, 0.f});
++            node->setPosition({x, y});
++
++            cocos2d::ccColor4B on = config::get<"labels.inputdisplay.pressed", gui::Color>(gui::Color(0.3f, 1.f, 0.4f, 0.8f));
++            cocos2d::ccColor4B off = config::get<"labels.inputdisplay.released", gui::Color>(gui::Color(1.f, 1.f, 1.f, 0.25f));
++
++            constexpr std::array buttons = {PlayerButton::Left, PlayerButton::Jump, PlayerButton::Right};
++            bool showP2 = config::get<"labels.inputdisplay.p2", bool>(true) && pl->m_gameState.m_isDualMode && pl->m_player2;
++            node->setRowVisible(1, showP2);
++
++            for (int col = 0; col < 3; ++col) {
++                node->setPressed(0, col, pl->m_player1 && utils::isPlayerPressed(pl->m_player1, buttons[col]), on, off);
++                if (showP2)
++                    node->setPressed(1, col, utils::isPlayerPressed(pl->m_player2, buttons[col]), on, off);
++            }
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Input Display"; }
++    };
++
++    REGISTER_HACK(InputDisplay)
++}

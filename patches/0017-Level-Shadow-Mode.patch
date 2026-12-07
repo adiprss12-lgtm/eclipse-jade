@@ -1,0 +1,635 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 17/34] Level: Shadow Mode
+
+---
+ src/hacks/Level/ShadowMode.cpp | 619 +++++++++++++++++++++++++++++++++
+ 1 file changed, 619 insertions(+)
+ create mode 100644 src/hacks/Level/ShadowMode.cpp
+
+diff --git a/src/hacks/Level/ShadowMode.cpp b/src/hacks/Level/ShadowMode.cpp
+new file mode 100644
+index 0000000..dbdfd2d
+--- /dev/null
++++ b/src/hacks/Level/ShadowMode.cpp
+@@ -0,0 +1,619 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/color.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/color.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/GameObject.hpp>
++#include <Geode/modify/GJBaseGameLayer.hpp>
++#include <Geode/modify/PlayLayer.hpp>
++
++#include <cfloat>
++#include <unordered_map>
++
++namespace eclipse::hacks::Level {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsShadowMode{
++        {"level.shadowmode", "Shadow Mode"},
++        {"level.shadowmode.desc", "Turns every block and spike into a solid black silhouette on a plain gray background. Orbs, coins, pads and portals keep their colors. Turn it on before opening the level."},
++        {"level.shadowmode.bgcolor", "Background Color"},
++        {"level.shadowmode.hidedeco", "Hide Decorations"},
++        {"level.shadowmode.hidedeco.desc", "Hides decoration objects (including blocks and spikes that have no hitbox), so levels that build their background out of objects still get the plain background. Blocks and spikes the level hides but you can still touch are shown in black."},
++        {"level.shadowmode.icon", "Black Icon"},
++        {"level.shadowmode.icon.desc", "Makes your icon a black silhouette too."},
++    };
++
++    /// Shadow Mode:
++    /// - the background becomes one flat color (gray by default), drawn by Shadow Mode itself so that
++    ///   nothing the level does with its colors can change it
++    /// - every block, spike, slope and saw becomes a fully solid black silhouette, whatever its color
++    ///   channel, color copy, pulse or HSV shift says
++    /// - option "Hide Decorations" (on by default): decoration objects are hidden, so levels that build
++    ///   their background out of objects still get the plain background (blocks and spikes without a
++    ///   hitbox count as decoration); hidden blocks and spikes that you can still touch are shown
++    /// - blocks and spikes the level fades out (alpha triggers, see-through color channels, invisible
++    ///   blocks/spikes) or draws with additive blending are still drawn as solid silhouettes, as long as
++    ///   you can touch them
++    /// - things with their own built-in colors (orbs, coins, pads, portals) keep their normal look
++    /// - option "Black Icon": the player icon becomes a black silhouette too
++    ///
++    /// How: the colors of block/spike objects are forced to black where GD applies them to the sprites,
++    /// and the level's sprite batches are drawn with a shader that fills every black-tinted pixel
++    /// completely (ignoring the see-through parts and fades in the textures) while drawing everything
++    /// else normally. A draw node behind all objects paints the background and fills the inside of blocks.
++
++    /* ---------- which objects are affected ---------- */
++
++    /// Blocks, spikes, slopes and saws: the objects that become black silhouettes.
++    static bool isShadowGameplayObject(GameObject* obj) {
++        if (obj->m_isNoTouch) return false; // no hitbox: it's decoration
++        switch (obj->m_objectType) {
++            case GameObjectType::Solid:
++            case GameObjectType::Hazard:
++            case GameObjectType::AnimatedHazard:
++            case GameObjectType::Slope:
++                return true;
++            default:
++                return false;
++        }
++    }
++
++    /// Whether a block/spike/slope/saw really has a hitbox right now (same idea as Show Hitboxes): some
++    /// objects of those types are pure decoration with an empty hitbox. Leaves GD's cached rect untouched.
++    static bool shadowHasHitbox(GameObject* obj) {
++        if (obj->m_objectType == GameObjectType::Hazard || obj->m_objectType == GameObjectType::AnimatedHazard) {
++            if (std::max(obj->m_scaleX, obj->m_scaleY) * obj->m_objectRadius > 0.f) return true; // saws
++        }
++        auto isObjectRectDirty = obj->m_isObjectRectDirty;
++        auto boxOffsetCalculated = obj->m_boxOffsetCalculated;
++        auto rect = obj->getObjectRect();
++        obj->m_isObjectRectDirty = isObjectRectDirty;
++        obj->m_boxOffsetCalculated = boxOffsetCalculated;
++        return rect.size.width > 0.5f && rect.size.height > 0.5f;
++    }
++
++    /// Pure decoration (no hitbox). The practice checkpoint (44) and a few special "decoration" objects stay.
++    static bool isShadowDecoration(GameObject* obj) {
++        if (obj->m_isNoTouch) return true;
++        if (obj->m_objectType != GameObjectType::Decoration) return false;
++        switch (obj->m_objectID) {
++            case 38: case 44: case 747: case 749:
++                return false;
++            default:
++                return true;
++        }
++    }
++
++    /// Everything that is drawn black (when it's shown at all).
++    static bool isShadowObject(GameObject* obj) {
++        return isShadowGameplayObject(obj) || isShadowDecoration(obj);
++    }
++
++    static bool shadowHidesDecorations() {
++        return config::get<"level.shadowmode.hidedeco", bool>(true);
++    }
++
++    constexpr char const* SHADOW_VERTEX_SHADER = R"(
++attribute vec4 a_position;
++attribute vec2 a_texCoord;
++attribute vec4 a_color;
++
++#ifdef GL_ES
++varying lowp vec4 v_fragmentColor;
++varying mediump vec2 v_texCoord;
++#else
++varying vec4 v_fragmentColor;
++varying vec2 v_texCoord;
++#endif
++
++void main() {
++    gl_Position = CC_MVPMatrix * a_position;
++    v_fragmentColor = a_color;
++    v_texCoord = a_texCoord;
++}
++)";
++
++    constexpr char const* SHADOW_FRAGMENT_SHADER = R"(
++#ifdef GL_ES
++precision lowp float;
++#endif
++
++varying vec4 v_fragmentColor;
++varying vec2 v_texCoord;
++uniform sampler2D CC_Texture0;
++
++void main() {
++    vec4 texel = texture2D(CC_Texture0, v_texCoord);
++    vec4 color = v_fragmentColor * texel;
++    float tint = max(max(v_fragmentColor.r, v_fragmentColor.g), v_fragmentColor.b);
++    if (tint < 0.02) {
++        // black-tinted object: solid black wherever the sprite has any coverage
++        if (color.a < 0.08) discard;
++        gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
++    } else {
++        gl_FragColor = color;
++    }
++}
++)";
++
++    static cocos2d::CCGLProgram* shadowProgram() {
++        static cocos2d::CCGLProgram* s_program = nullptr;
++        static bool s_failed = false;
++        if (s_program || s_failed) return s_program;
++
++        auto* program = new cocos2d::CCGLProgram();
++        bool ok = program->initWithVertexShaderByteArray(SHADOW_VERTEX_SHADER, SHADOW_FRAGMENT_SHADER);
++        if (ok) {
++            program->addAttribute(kCCAttributeNamePosition, cocos2d::kCCVertexAttrib_Position);
++            program->addAttribute(kCCAttributeNameColor, cocos2d::kCCVertexAttrib_Color);
++            program->addAttribute(kCCAttributeNameTexCoord, cocos2d::kCCVertexAttrib_TexCoords);
++            ok = program->link();
++        }
++        if (!ok) {
++            geode::log::error("Shadow Mode: failed to build the silhouette shader");
++            program->release();
++            s_failed = true;
++            return nullptr;
++        }
++        program->updateUniforms();
++        s_program = program; // kept alive for the rest of the session
++        return s_program;
++    }
++
++    /* ---------- batch shader management ---------- */
++
++    struct ShadowBatch {
++        geode::WeakRef<cocos2d::CCSpriteBatchNode> batch;
++        cocos2d::CCGLProgram* original = nullptr; // retained
++    };
++
++    static std::vector<ShadowBatch> s_shadowBatches;
++
++    static void restoreShadowBatches() {
++        for (auto& entry : s_shadowBatches) {
++            if (auto batch = entry.batch.lock()) {
++                if (entry.original) batch->setShaderProgram(entry.original);
++            }
++            if (entry.original) entry.original->release();
++        }
++        s_shadowBatches.clear();
++    }
++
++    static void applyShadowShader(cocos2d::CCNode* node, cocos2d::CCGLProgram* program, int depth = 0) {
++        if (!node || depth > 3 || !node->getChildren()) return;
++        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++            if (auto* batch = geode::cast::typeinfo_cast<cocos2d::CCSpriteBatchNode*>(child)) {
++                auto* current = batch->getShaderProgram();
++                if (current != program) {
++                    if (current) current->retain();
++                    s_shadowBatches.push_back({geode::WeakRef<cocos2d::CCSpriteBatchNode>(batch), current});
++                    batch->setShaderProgram(program);
++                }
++                continue; // never walk into the thousands of object sprites
++            }
++            applyShadowShader(child, program, depth + 1);
++        }
++    }
++
++    /* ---------- black icon ---------- */
++
++    struct ShadowSavedColor {
++        geode::WeakRef<cocos2d::CCSprite> sprite;
++        cocos2d::ccColor3B color;
++    };
++
++    static std::vector<ShadowSavedColor> s_shadowSaved;
++    static std::unordered_map<cocos2d::CCSprite*, size_t> s_shadowSavedIndex;
++
++    static void restoreShadowIcons() {
++        for (auto& saved : s_shadowSaved) {
++            if (auto sprite = saved.sprite.lock())
++                sprite->setColor(saved.color);
++        }
++        s_shadowSaved.clear();
++        s_shadowSavedIndex.clear();
++    }
++
++    static void darkenSprite(cocos2d::CCSprite* sprite) {
++        const cocos2d::ccColor3B black{0, 0, 0};
++        auto current = sprite->getColor();
++        if (current.r == 0 && current.g == 0 && current.b == 0) return;
++
++        auto it = s_shadowSavedIndex.find(sprite);
++        bool known = it != s_shadowSavedIndex.end() && s_shadowSaved[it->second].sprite.lock().data() == sprite;
++        if (!known) {
++            s_shadowSavedIndex[sprite] = s_shadowSaved.size();
++            s_shadowSaved.push_back({geode::WeakRef<cocos2d::CCSprite>(sprite), current});
++        }
++
++        sprite->setColor(black);
++    }
++
++    static void darkenChildren(cocos2d::CCNode* node, int depth = 0) {
++        if (!node || depth > 6 || !node->getChildren()) return;
++        for (auto* child : geode::cocos::CCArrayExt<cocos2d::CCNode*>(node->getChildren())) {
++            if (auto* sprite = geode::cast::typeinfo_cast<cocos2d::CCSprite*>(child))
++                darkenSprite(sprite);
++            darkenChildren(child, depth + 1);
++        }
++    }
++
++    /* ---------- solid fill behind blocks ---------- */
++
++    /// Block textures often have see-through middles; Shadow Mode fills every visible block's shape with
++    /// solid black behind the level objects. Never culled by CCDrawNode's draw area.
++    class ShadowFillNode : public cocos2d::CCDrawNode {
++    public:
++        static ShadowFillNode* create() {
++            auto* ret = new ShadowFillNode();
++            if (ret->init()) {
++                ret->autorelease();
++                ret->m_bUseArea = false;
++                return ret;
++            }
++            delete ret;
++            return nullptr;
++        }
++    };
++
++    static void updateShadowLevel(PlayLayer* pl, bool enabled);
++
++    static void disableShadowMode() {
++        restoreShadowBatches();
++        restoreShadowIcons();
++        if (auto* pl = utils::get<PlayLayer>()) updateShadowLevel(pl, false);
++    }
++
++    class $hack(ShadowMode) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            config::setIfEmpty("level.shadowmode.icon", false);
++            config::setIfEmpty("level.shadowmode.hidedeco", true);
++            config::setIfEmpty("level.shadowmode.bgcolor", gui::Color(0.44f, 0.44f, 0.44f, 1.f));
++
++            tab->addToggle("level.shadowmode")
++               ->setDescription()
++               ->handleKeybinds()
++               ->callback([](bool enabled) {
++                   if (!enabled) disableShadowMode();
++               })
++               ->addOptions([](auto options) {
++                   options->addColorComponent("level.shadowmode.bgcolor");
++                   options->addToggle("level.shadowmode.hidedeco")->setDescription();
++                   options->addToggle("level.shadowmode.icon")
++                          ->setDescription()
++                          ->callback([](bool enabled) {
++                              if (!enabled) restoreShadowIcons();
++                          });
++               });
++        }
++
++        void update() override {
++            if (!config::get<"level.shadowmode", bool>(false)) return;
++
++            auto* pl = utils::get<PlayLayer>();
++            if (!pl) {
++                if (!s_shadowBatches.empty() || !s_shadowSaved.empty()) disableShadowMode();
++                return;
++            }
++
++            if (auto* program = shadowProgram())
++                applyShadowShader(pl->m_objectLayer, program);
++
++            updateShadowLevel(pl, true);
++
++            if (config::get<"level.shadowmode.icon", bool>(false)) {
++                // only the icon's sprites (the player node's children), never the PlayerObject itself
++                for (auto* player : {pl->m_player1, pl->m_player2}) {
++                    if (player) darkenChildren(player);
++                }
++            }
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Shadow Mode"; }
++    };
++
++    REGISTER_HACK(ShadowMode)
++
++    /// Color channels drawn as flat scenery: BG, ground 1, ground line, ground 2, middleground 1 and 2.
++    static bool isShadowScenery(int colorID) {
++        switch (colorID) {
++            case 1000: case 1001: case 1002: case 1009: case 1013: case 1014:
++                return true;
++            default:
++                return false;
++        }
++    }
++
++    class $modify(ShadowModeGJBGLHook, GJBaseGameLayer) {
++        ADD_HOOKS_DELEGATE("level.shadowmode")
++
++        void updateColor(
++            cocos2d::ccColor3B& color,
++            float fadeTime,
++            int colorID,
++            bool blending,
++            float opacity,
++            cocos2d::ccHSVValue& copyHSV,
++            int colorIDToCopy,
++            bool copyOpacity,
++            EffectGameObject* callerObject,
++            int unk1,
++            int unk2
++        ) override {
++            if (!m_isEditor) {
++                if (isShadowScenery(colorID)) {
++                    auto bg = config::get<"level.shadowmode.bgcolor", gui::Color>(gui::Color(0.44f, 0.44f, 0.44f, 1.f));
++                    cocos2d::ccColor3B flat = bg.toCCColor3B();
++                    if (colorID == 1001 || colorID == 1009) {
++                        // ground slightly darker so the floor is still visible
++                        flat = cocos2d::ccColor3B{
++                            static_cast<GLubyte>(flat.r * 0.75f),
++                            static_cast<GLubyte>(flat.g * 0.75f),
++                            static_cast<GLubyte>(flat.b * 0.75f)
++                        };
++                    } else if (colorID == 1002) {
++                        flat = cocos2d::ccColor3B{255, 255, 255}; // ground line
++                    }
++                    color = flat;
++                } else {
++                    color = cocos2d::ccColor3B{0, 0, 0};
++                }
++                colorIDToCopy = 0; // a channel copying another one would otherwise ignore the color above
++            }
++
++            GJBaseGameLayer::updateColor(
++                color, fadeTime, colorID, blending, opacity, copyHSV,
++                colorIDToCopy, copyOpacity, callerObject, unk1, unk2
++            );
++        }
++    };
++
++    /// Prepares a level object when it's added while Shadow Mode is on.
++    static void prepareShadowObject(GameObject* obj, bool gameplay, bool hide) {
++        if (hide) {
++            obj->m_isHide = true;
++            return;
++        }
++        if (!gameplay && !isShadowDecoration(obj)) return; // orbs, pads, portals, coins... stay as they are
++
++        obj->m_hasNoGlow = true;
++        obj->m_baseUsesHSV = false;   // an HSV shift would turn black into gray
++        obj->m_detailUsesHSV = false;
++        if (gameplay) {
++            // blocks and spikes you can touch are always shown, even if the level hides them
++            obj->m_isHide = false;
++            obj->setOpacity(255);
++        }
++    }
++
++    /// Whether this object's sprites must be black right now.
++    static bool shouldShadowObjectColor(GameObject* obj) {
++        auto* pl = utils::get<PlayLayer>();
++        if (!pl) return false; // menus and the editor
++        if (obj == pl->m_player1 || obj == pl->m_player2) return false;
++        return isShadowObject(obj);
++    }
++
++    /// GD applies every color (channel, copy, pulse, HSV...) through these two functions.
++    class $modify(ShadowModeGOHook, GameObject) {
++        ADD_HOOKS_DELEGATE("level.shadowmode")
++
++        void setObjectColor(cocos2d::ccColor3B const& color) override {
++            if (shouldShadowObjectColor(this)) {
++                GameObject::setObjectColor(cocos2d::ccColor3B{0, 0, 0});
++                return;
++            }
++            GameObject::setObjectColor(color);
++        }
++
++        void setChildColor(cocos2d::ccColor3B const& color) override {
++            if (shouldShadowObjectColor(this)) {
++                GameObject::setChildColor(cocos2d::ccColor3B{0, 0, 0});
++                return;
++            }
++            GameObject::setChildColor(color);
++        }
++    };
++
++    /// Touchable blocks/spikes that must stay fully visible, whatever opacity the level gives them.
++    /// Only objects Show Hitboxes would draw a hitbox for: switched on (not toggled off or deactivated)
++    /// and not passable. Anything the game hides for other reasons is left alone.
++    static bool shouldForceShadowVisible(GameObject* obj) {
++        if (obj->m_isGroupDisabled || obj->m_isDisabled || !obj->m_isActivated) return false;
++        if (obj->m_isPassable) return false; // you go straight through it
++        if (!isShadowGameplayObject(obj)) return false;
++        auto* pl = utils::get<PlayLayer>();
++        if (!pl) return false;
++        return obj != pl->m_player1 && obj != pl->m_player2;
++    }
++
++    /// Alpha triggers, color channel opacity and invisible blocks/spikes all fade objects through
++    /// setOpacity; a faded black silhouette would just disappear (what made some spikes and dual
++    /// sections invisible). Additive ("blending") color channels are the other way objects vanish: black
++    /// added onto the background adds nothing, so silhouettes are kept in the normal (non-additive) layers.
++    class $modify(ShadowModeVisibilityHook, GameObject) {
++        ADD_HOOKS_DELEGATE("level.shadowmode")
++
++        void setOpacity(unsigned char opacity) override {
++            if (opacity < 255 && shouldForceShadowVisible(this)) opacity = 255;
++            GameObject::setOpacity(opacity);
++        }
++
++        bool shouldBlendColor(GJSpriteColor* color, bool mainColor) {
++            if (shouldShadowObjectColor(this)) return false;
++            return GameObject::shouldBlendColor(color, mainColor);
++        }
++
++        cocos2d::CCNode* parentForZLayer(int zLayer, bool blending, int parentMode) {
++            if (blending && shouldShadowObjectColor(this)) blending = false;
++            return GameObject::parentForZLayer(zLayer, blending, parentMode);
++        }
++    };
++
++    /// Same place Layout Mode hides decorations, so the game can't show them again.
++    class $modify(ShadowModeGlowHook, GameObject) {
++        ADD_HOOKS_DELEGATE("level.shadowmode")
++
++        void addGlow(std::string frame) {
++            GameObject::addGlow(std::move(frame));
++            if (!utils::get<PlayLayer>()) return;
++            if (shadowHidesDecorations() && isShadowDecoration(this)) m_isHide = true;
++        }
++    };
++
++    class $modify(ShadowModePLHook, PlayLayer) {
++        struct Fields {
++            // objects are owned by the level for the PlayLayer's whole lifetime
++            std::vector<GameObject*> m_solids;        // blocks you can touch (filled solid black)
++            std::vector<GameObject*> m_gameplay;      // blocks, spikes, slopes and saws you can touch
++            std::vector<GameObject*> m_shadowObjects; // everything that is drawn black
++            ShadowFillNode* m_fill = nullptr;         // child of the object layer
++            bool m_colorsForced = false;
++        };
++
++        void addObject(GameObject* obj) {
++            bool shadow = config::get<"level.shadowmode", bool>(false);
++            bool deco = isShadowDecoration(obj);
++            bool gameplay = !deco && isShadowGameplayObject(obj);
++            bool hide = shadow && deco && shadowHidesDecorations();
++
++            if (shadow) prepareShadowObject(obj, gameplay, hide);
++            PlayLayer::addObject(obj);
++            if (hide) obj->m_isHide = true;
++
++            if (gameplay || deco) m_fields->m_shadowObjects.push_back(obj);
++            if (gameplay) m_fields->m_gameplay.push_back(obj);
++            if (gameplay && obj->m_objectType == GameObjectType::Solid) m_fields->m_solids.push_back(obj);
++        }
++
++        void onQuit() {
++            disableShadowMode();
++            PlayLayer::onQuit();
++        }
++
++        /// GD sets every loaded object's opacity and visibility here each frame (alpha triggers, invisible
++        /// blocks, enter effects...). Afterwards, touchable blocks and spikes on screen are made fully
++        /// visible again, including the inner sprite that some objects use for their detail color.
++        void updateVisibility(float dt) override {
++            PlayLayer::updateVisibility(dt);
++            if (!config::get<"level.shadowmode", bool>(false) || !m_objectLayer) return;
++
++            auto view = this->shadowViewRect();
++            bool hideDecorations = shadowHidesDecorations();
++            for (auto* obj : m_fields->m_gameplay) {
++                if (!obj->getParent()) continue; // not loaded right now
++                if (!view.containsPoint(obj->getPosition())) continue;
++                if (!shadowHasHitbox(obj)) {
++                    // looks like a block or spike, but has no hitbox: it's decoration
++                    if (hideDecorations && obj->isVisible()) obj->setVisible(false);
++                    continue;
++                }
++                if (!shouldForceShadowVisible(obj)) continue;
++
++                if (!obj->isVisible()) obj->setVisible(true);
++                if (obj->getOpacity() < 255) obj->setOpacity(255);
++                if (obj->m_colorSprite && obj->m_colorSprite->getOpacity() < 255)
++                    obj->m_colorSprite->setOpacity(255);
++            }
++        }
++
++        /// Visible area of the screen in object-layer coordinates (plus a margin).
++        cocos2d::CCRect shadowViewRect() {
++            auto winSize = utils::get<cocos2d::CCDirector>()->getWinSize();
++            std::array<cocos2d::CCPoint, 4> screen = {
++                cocos2d::CCPoint{0.f, 0.f}, cocos2d::CCPoint{winSize.width, 0.f},
++                cocos2d::CCPoint{0.f, winSize.height}, cocos2d::CCPoint{winSize.width, winSize.height}
++            };
++            float minX = FLT_MAX, minY = FLT_MAX, maxX = -FLT_MAX, maxY = -FLT_MAX;
++            for (auto const& point : screen) {
++                auto local = m_objectLayer->convertToNodeSpace(point);
++                minX = std::min(minX, local.x);
++                minY = std::min(minY, local.y);
++                maxX = std::max(maxX, local.x);
++                maxY = std::max(maxY, local.y);
++            }
++            constexpr float margin = 90.f;
++            return {minX - margin, minY - margin, (maxX - minX) + margin * 2.f, (maxY - minY) + margin * 2.f};
++        }
++
++        /// When Shadow Mode is turned on in the middle of a level, recolor what's already there.
++        void forceShadowColors() {
++            auto fields = m_fields.self();
++            if (fields->m_colorsForced) return;
++            fields->m_colorsForced = true;
++
++            cocos2d::ccColor3B const black{0, 0, 0};
++            for (auto* obj : fields->m_shadowObjects) {
++                obj->setObjectColor(black);
++                if (obj->m_colorSprite) obj->setChildColor(black);
++            }
++        }
++
++        void drawShadowLevel(bool enabled) {
++            auto fields = m_fields.self();
++            if (!enabled) {
++                fields->m_colorsForced = false;
++                if (fields->m_fill) fields->m_fill->clear();
++                return;
++            }
++            if (!m_objectLayer) return;
++
++            this->forceShadowColors();
++
++            if (!fields->m_fill) {
++                fields->m_fill = ShadowFillNode::create();
++                if (!fields->m_fill) return;
++                fields->m_fill->setID("shadow-mode-fill"_spr);
++                m_objectLayer->addChild(fields->m_fill, -1000000); // behind every object batch
++            }
++
++            auto* node = fields->m_fill;
++            node->clear();
++
++            auto view = this->shadowViewRect();
++
++            // 1. the plain background, covering the level's own background and middleground
++            auto bg = config::get<"level.shadowmode.bgcolor", gui::Color>(gui::Color(0.44f, 0.44f, 0.44f, 1.f));
++            cocos2d::ccColor4F const bgColor{bg.r, bg.g, bg.b, 1.f};
++            std::array<cocos2d::CCPoint, 4> screen = {
++                cocos2d::CCPoint{view.getMinX(), view.getMinY()}, cocos2d::CCPoint{view.getMaxX(), view.getMinY()},
++                cocos2d::CCPoint{view.getMaxX(), view.getMaxY()}, cocos2d::CCPoint{view.getMinX(), view.getMaxY()}
++            };
++            node->drawPolygon(screen.data(), 4, bgColor, 0.f, bgColor);
++
++            // 2. solid black inside every block you can touch (block textures have see-through middles)
++            cocos2d::ccColor4F const black{0.f, 0.f, 0.f, 1.f};
++            for (auto* obj : fields->m_solids) {
++                if (!obj->getParent()) continue; // not loaded right now
++                if (!obj->isVisible() || !shouldForceShadowVisible(obj) || !shadowHasHitbox(obj)) continue;
++
++                auto rect = obj->getObjectRect();
++                if (!rect.intersectsRect(view)) continue;
++
++                std::array<cocos2d::CCPoint, 4> corners;
++                float rotation = std::fmod(std::abs(obj->getRotation()), 90.f);
++                if (rotation < 0.01f || rotation > 89.99f) {
++                    corners = {
++                        cocos2d::CCPoint{rect.getMinX(), rect.getMinY()}, cocos2d::CCPoint{rect.getMaxX(), rect.getMinY()},
++                        cocos2d::CCPoint{rect.getMaxX(), rect.getMaxY()}, cocos2d::CCPoint{rect.getMinX(), rect.getMaxY()}
++                    };
++                } else {
++                    // rotated block: use GD's own oriented box
++                    auto* box = obj->getOrientedBox();
++                    if (!box) continue;
++                    obj->updateOrientedBox();
++                    for (size_t i = 0; i < 4; ++i) corners[i] = box->m_corners[i];
++                }
++
++                node->drawPolygon(corners.data(), 4, black, 0.f, black);
++            }
++        }
++    };
++
++    static void updateShadowLevel(PlayLayer* pl, bool enabled) {
++        if (pl) static_cast<ShadowModePLHook*>(pl)->drawShadowLevel(enabled);
++    }
++}

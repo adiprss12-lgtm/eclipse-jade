@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 25/34] Creator: Editor Auto Backup
+
+---
+ src/hacks/Creator/EditorAutoBackup.cpp | 147 +++++++++++++++++++++++++
+ 1 file changed, 147 insertions(+)
+ create mode 100644 src/hacks/Creator/EditorAutoBackup.cpp
+
+diff --git a/src/hacks/Creator/EditorAutoBackup.cpp b/src/hacks/Creator/EditorAutoBackup.cpp
+new file mode 100644
+index 0000000..febd2eb
+--- /dev/null
++++ b/src/hacks/Creator/EditorAutoBackup.cpp
+@@ -0,0 +1,147 @@
++#include <asp/fs/fs.hpp>
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/button.hpp>
++#include <modules/gui/components/input-float.hpp>
++#include <modules/gui/components/input-int.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <cctype>
++
++namespace eclipse::hacks::Creator {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsEditorAutoBackup{
++        {"creator.autobackup", "Editor Auto Backup"},
++        {"creator.autobackup.desc", "While you're in the editor, saves a copy of the level every few minutes to Eclipse's save folder."},
++        {"creator.autobackup.interval", "Interval"},
++        {"creator.autobackup.keep", "Backups Per Level"},
++        {"creator.autobackup.now", "Back Up Now"},
++        {"creator.autobackup.open", "Open Backups Folder"},
++    };
++
++    /// Editor Auto Backup: while you're in the editor, periodically writes the level string to
++    /// "<Eclipse save folder>/editor-backups/<level name>/<timestamp>.txt", keeping the newest N backups per level.
++    class $hack(EditorAutoBackup) {
++        static asp::fs::Path backupsRoot() {
++            return geode::Mod::get()->getSaveDir() / "editor-backups";
++        }
++
++        static std::string sanitize(std::string_view name) {
++            std::string out;
++            out.reserve(name.size());
++            for (char c : name) {
++                bool ok = std::isalnum(static_cast<unsigned char>(c)) || c == ' ' || c == '-' || c == '_';
++                out.push_back(ok ? c : '_');
++            }
++            if (out.empty()) out = "Unnamed";
++            return out;
++        }
++
++        static void prune(asp::fs::Path const& dir, int keep) {
++            auto iter = asp::fs::iterDir(dir);
++            if (!iter) return;
++
++            std::vector<std::string> files;
++            while (auto entry = iter.unwrap().next()) {
++                auto& itemRes = entry.value();
++                if (!itemRes) continue;
++                auto& item = itemRes.unwrap();
++                if (!item.isFile()) continue;
++                auto name = item.path.filename();
++                if (name) files.emplace_back(std::string(name->view()));
++            }
++
++            keep = std::max(keep, 1);
++            if (static_cast<int>(files.size()) <= keep) return;
++            std::ranges::sort(files); // timestamp names: oldest first
++            for (size_t i = 0; i + keep < files.size(); ++i)
++                (void) asp::fs::remove(dir / files[i]);
++        }
++
++        static void backupNow() {
++            auto* editor = utils::get<LevelEditorLayer>();
++            if (!editor || !editor->m_level) return;
++
++            std::string levelString = editor->getLevelString();
++            if (levelString.empty()) return;
++
++            auto dir = backupsRoot() / sanitize(std::string(editor->m_level->m_levelName));
++            if (!asp::fs::createDirAll(dir)) return;
++
++            auto now = std::time(nullptr);
++            std::tm tm{};
++        #ifdef GEODE_IS_WINDOWS
++            localtime_s(&tm, &now);
++        #else
++            localtime_r(&now, &tm);
++        #endif
++            auto fileName = fmt::format(
++                "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}.txt",
++                tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec
++            );
++
++            auto res = geode::utils::file::writeStringSafe(dir / fileName, levelString);
++            if (!res) {
++                geode::log::error("Editor auto backup failed: {}", res.unwrapErr());
++                return;
++            }
++
++            prune(dir, config::get<int>("creator.autobackup.keep", 10));
++        }
++
++        static void openFolder() {
++            auto dir = backupsRoot();
++            (void) asp::fs::createDirAll(dir);
++            geode::utils::file::openFolder(dir);
++        }
++
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.creator");
++            config::setIfEmpty("creator.autobackup.interval", 5.f);
++            config::setIfEmpty("creator.autobackup.keep", 10);
++
++            tab->addToggle("creator.autobackup")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputFloat("creator.autobackup.interval", 0.5f, 120.f, "%.1f min");
++                   options->addInputInt("creator.autobackup.keep", 1, 1000);
++                   options->addButton("creator.autobackup.now")->callback(backupNow);
++                   options->addButton("creator.autobackup.open")->callback(openFolder);
++               });
++        }
++
++        void update() override {
++            static double s_elapsed = 0.0;
++            static LevelEditorLayer* s_lastEditor = nullptr;
++
++            auto* editor = utils::get<LevelEditorLayer>();
++            if (!editor || !config::get<"creator.autobackup", bool>(false)) {
++                s_elapsed = 0.0;
++                s_lastEditor = nullptr;
++                return;
++            }
++
++            if (editor != s_lastEditor) {
++                s_lastEditor = editor;
++                s_elapsed = 0.0;
++            }
++
++            // don't count time spent playtesting
++            if (editor->m_playbackMode == PlaybackMode::Playing) return;
++
++            s_elapsed += utils::get<cocos2d::CCDirector>()->getDeltaTime();
++            auto intervalSeconds = config::get<"creator.autobackup.interval", double>(5.0) * 60.0;
++            if (s_elapsed >= intervalSeconds) {
++                s_elapsed = 0.0;
++                backupNow();
++            }
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Editor Auto Backup"; }
++    };
++
++    REGISTER_HACK(EditorAutoBackup)
++}

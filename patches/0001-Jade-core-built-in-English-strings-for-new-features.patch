@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:29 +0200
+Subject: [PATCH 01/34] Jade core: built-in English strings for new features
+
+---
+ src/modules/i18n/translations.cpp | 21 +++++++++++++++++++++
+ src/modules/i18n/translations.hpp | 16 ++++++++++++++++
+ 2 files changed, 37 insertions(+)
+
+diff --git a/src/modules/i18n/translations.cpp b/src/modules/i18n/translations.cpp
+index 22eac40..e035270 100644
+--- a/src/modules/i18n/translations.cpp
++++ b/src/modules/i18n/translations.cpp
+@@ -11,6 +11,17 @@ namespace eclipse::i18n {
+     Map g_fallback = {{"language-code", "null"}};
+     Map g_translations = {{"language-code", "en_US"}, {"language-name", "English"}};
+ 
++    // Built-in English strings (function-local static to avoid static init order issues,
++    // since hacks register their strings from $execute blocks in other translation units)
++    static Map& builtinStrings() {
++        static Map s_builtin;
++        return s_builtin;
++    }
++
++    void addBuiltin(std::string_view key, std::string_view value) {
++        builtinStrings().insert_or_assign(std::string(key), std::string(value));
++    }
++
+     geode::ZStringView get(geode::ZStringView key) {
+         auto it = g_translations.find(key);
+         if (it != g_translations.end()) {
+@@ -20,6 +31,11 @@ namespace eclipse::i18n {
+         if (fallbackIt != g_fallback.end()) {
+             return fallbackIt->second;
+         }
++        auto& builtin = builtinStrings();
++        auto builtinIt = builtin.find(key);
++        if (builtinIt != builtin.end()) {
++            return builtinIt->second;
++        }
+         return key;
+     }
+ 
+@@ -32,6 +48,11 @@ namespace eclipse::i18n {
+         if (fallbackIt != g_fallback.end()) {
+             return fallbackIt->second;
+         }
++        auto& builtin = builtinStrings();
++        auto builtinIt = builtin.find(key);
++        if (builtinIt != builtin.end()) {
++            return builtinIt->second;
++        }
+         static std::string keyStr;
+         keyStr = key;
+         return keyStr;
+diff --git a/src/modules/i18n/translations.hpp b/src/modules/i18n/translations.hpp
+index 15e5e6f..322c7f3 100644
+--- a/src/modules/i18n/translations.hpp
++++ b/src/modules/i18n/translations.hpp
+@@ -1,5 +1,7 @@
+ #pragma once
++#include <initializer_list>
+ #include <string_view>
++#include <utility>
+ 
+ namespace eclipse::i18n {
+     struct LanguageMetadata {
+@@ -18,6 +20,20 @@ namespace eclipse::i18n {
+     /// @brief Get a translation for the specified key. (std::string version)
+     std::string const& get_(geode::ZStringView key);
+ 
++    /// @brief Register a built-in English string, used when neither the selected
++    /// language nor its fallback contains the key (e.g. for newly added features
++    /// whose strings are not yet in the translations repository).
++    void addBuiltin(std::string_view key, std::string_view value);
++
++    /// @brief Registers built-in English strings when the mod loads. Put one in each feature's file:
++    /// `static i18n::BuiltinStrings s_stringsMyFeature{{"key", "text"}, ...};`
++    /// (give it a unique name: CI uses a unity build, so files share one translation unit).
++    struct BuiltinStrings {
++        BuiltinStrings(std::initializer_list<std::pair<std::string_view, std::string_view>> strings) {
++            for (auto const& [key, value] : strings) addBuiltin(key, value);
++        }
++    };
++
+     /// @brief Format a translation with the specified arguments.
+     /// Note: use numbers in the format string to specify the argument index.
+     template<typename... Args>

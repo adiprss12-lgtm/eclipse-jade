@@ -1,0 +1,874 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 12/34] Level: Custom StartPos
+
+---
+ src/hacks/Level/CustomStartPos.cpp   | 793 +++++++++++++++++++++++++++
+ src/hacks/Level/StartPosShared.hpp   |   9 +
+ src/hacks/Level/StartPosSwitcher.cpp |  14 +-
+ 3 files changed, 813 insertions(+), 3 deletions(-)
+ create mode 100644 src/hacks/Level/CustomStartPos.cpp
+ create mode 100644 src/hacks/Level/StartPosShared.hpp
+
+diff --git a/src/hacks/Level/CustomStartPos.cpp b/src/hacks/Level/CustomStartPos.cpp
+new file mode 100644
+index 0000000..8720e7e
+--- /dev/null
++++ b/src/hacks/Level/CustomStartPos.cpp
+@@ -0,0 +1,793 @@
++#include <asp/fs/fs.hpp>
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/button.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/PlayLayer.hpp>
++#include <Geode/ui/Notification.hpp>
++#include <Geode/utils/cocos.hpp>
++#include <Geode/utils/file.hpp>
++
++#include <algorithm>
++#include <cctype>
++#include <cfloat>
++#include <chrono>
++
++#include "StartPosShared.hpp"
++
++namespace eclipse::hacks::Level {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsCustomStartPos{
++        {"level.customstartpos", "Custom StartPos"},
++        {"level.customstartpos.desc", "Place your own StartPos anywhere in any level. They work like normal StartPos: switch to them with the StartPos Switcher or Start From %, and you respawn at the selected one. Playing from a StartPos is testmode, so no progress is saved."},
++        {"level.customstartpos.place", "Place StartPos Here"},
++        {"level.customstartpos.place.desc", "Places a StartPos where your icon is, keeping your gamemode, speed, size, gravity, dual and mirror state. Can be bound to a key."},
++        {"level.customstartpos.remove", "Remove StartPos"},
++        {"level.customstartpos.remove.desc", "Removes the custom StartPos you're playing from, or the one closest to your icon. Can be bound to a key."},
++        {"level.customstartpos.clear", "Clear Level's StartPos"},
++        {"level.customstartpos.clear.desc", "Removes every custom StartPos in this level. Press twice to confirm."},
++        {"level.customstartpos.autoselect", "Respawn At New StartPos"},
++        {"level.customstartpos.autoselect.desc", "After you place a StartPos, your next respawn starts from it."},
++        {"level.customstartpos.showmarkers", "Show Markers"},
++        {"level.customstartpos.showmarkers.desc", "Shows a faint StartPos icon (with the \"StartPos\" text) in the level where each custom StartPos is. Off by default."},
++        {"level.customstartpos.save", "Remember Between Sessions"},
++        {"level.customstartpos.save.desc", "Saves each level's custom StartPos, so they're still there after you restart the game."},
++        {"level.customstartpos.msg.placed", "StartPos placed at {0}% ({1} in this level)"},
++        {"level.customstartpos.msg.removed", "Removed the StartPos at {0}%"},
++        {"level.customstartpos.msg.cleared", "Removed {0} custom StartPos"},
++        {"level.customstartpos.msg.confirmclear", "Press again to remove all {0} custom StartPos in this level"},
++        {"level.customstartpos.msg.none", "This level has no custom StartPos"},
++        {"level.customstartpos.msg.notinlevel", "Open a level first"},
++        {"level.customstartpos.msg.cantplace", "Can't place a StartPos right now"},
++        {"level.customstartpos.msg.switcherhint", "Turn on StartPos Switcher to switch between StartPos"},
++        {"level.customstartpos.export", "Export StartPos"},
++        {"level.customstartpos.export.desc", "Saves this level's custom StartPos to a file you can send to someone."},
++        {"level.customstartpos.import", "Import StartPos"},
++        {"level.customstartpos.import.desc", "Adds the custom StartPos from an exported file to this level. StartPos you already have at the same spot are skipped."},
++        {"level.customstartpos.msg.exported", "Exported {0} StartPos."},
++        {"level.customstartpos.msg.imported", "Imported {0} StartPos ({1} were already there)."},
++        {"level.customstartpos.msg.importfailed", "Couldn't import: {0}"},
++        {"level.customstartpos.msg.wronglevel", "That file is for another level ({0})."},
++    };
++
++    namespace custom_startpos {
++        /// Everything needed to rebuild a StartPos object.
++        /// These are the same fields GD fills in when it creates a "live" StartPos from the player.
++        struct Entry {
++            float x = 0.f;
++            float y = 0.f;
++            int mode = 0;
++            int speed = 0;
++            bool mini = false;
++            bool dual = false;
++            bool mirror = false;
++            bool flipped = false;
++            bool reverse = false;
++            bool rotate = false;
++            bool freeMode = false;
++            int channel = 0;
++            float yVelocity = 0.f;
++        };
++
++        static asp::fs::Path storageDir() {
++            return geode::Mod::get()->getSaveDir() / "custom-startpos";
++        }
++
++        /// A file-name-safe key that identifies a level across sessions.
++        static std::string levelKey(GJGameLevel* level) {
++            if (!level) return {};
++
++            int id = level->m_levelID.value();
++            if (level->m_levelType == GJLevelType::Main)
++                return fmt::format("main-{}", id);
++            if (level->m_levelType != GJLevelType::Editor && id > 0)
++                return fmt::format("online-{}", id);
++
++            // local (editor) levels have no ID, so use the name (+ a hash of it, to keep odd characters apart)
++            std::string name = level->m_levelName;
++            uint32_t hash = 2166136261u; // FNV-1a
++            std::string safe;
++            for (unsigned char c : name) {
++                hash = (hash ^ c) * 16777619u;
++                if (safe.size() < 32) safe += std::isalnum(c) ? static_cast<char>(c) : '_';
++            }
++            return fmt::format("local-{}-{:08x}", safe, hash);
++        }
++
++        static Entry entryFromJson(matjson::Value const& v) {
++            Entry e;
++            e.x = v["x"].asFloat().unwrapOr(0.f);
++            e.y = v["y"].asFloat().unwrapOr(0.f);
++            e.mode = static_cast<int>(v["mode"].asInt().unwrapOr(0));
++            e.speed = static_cast<int>(v["speed"].asInt().unwrapOr(0));
++            e.mini = v["mini"].asBool().unwrapOr(false);
++            e.dual = v["dual"].asBool().unwrapOr(false);
++            e.mirror = v["mirror"].asBool().unwrapOr(false);
++            e.flipped = v["flipped"].asBool().unwrapOr(false);
++            e.reverse = v["reverse"].asBool().unwrapOr(false);
++            e.rotate = v["rotate"].asBool().unwrapOr(false);
++            e.freeMode = v["freeMode"].asBool().unwrapOr(false);
++            e.channel = static_cast<int>(v["channel"].asInt().unwrapOr(0));
++            e.yVelocity = v["yVelocity"].asFloat().unwrapOr(0.f);
++            return e;
++        }
++
++        static matjson::Value entryToJson(Entry const& e) {
++            auto v = matjson::Value::object();
++            v["x"] = e.x;
++            v["y"] = e.y;
++            v["mode"] = e.mode;
++            v["speed"] = e.speed;
++            v["mini"] = e.mini;
++            v["dual"] = e.dual;
++            v["mirror"] = e.mirror;
++            v["flipped"] = e.flipped;
++            v["reverse"] = e.reverse;
++            v["rotate"] = e.rotate;
++            v["freeMode"] = e.freeMode;
++            v["channel"] = e.channel;
++            v["yVelocity"] = e.yVelocity;
++            return v;
++        }
++
++        /// The file format, used both for the per-level save files and for Export / Import.
++        static matjson::Value entriesToJson(std::vector<Entry> const& entries, std::string const& key, std::string const& levelName) {
++            auto list = matjson::Value::array();
++            for (auto const& e : entries) list.push(entryToJson(e));
++
++            auto root = matjson::Value::object();
++            root["version"] = 1;
++            root["level"] = levelName;
++            root["key"] = key;
++            root["startpos"] = std::move(list);
++            return root;
++        }
++
++        static std::unordered_map<std::string, std::vector<Entry>> s_cache;
++
++        static bool rememberBetweenSessions() {
++            return config::get<"level.customstartpos.save", bool>(true);
++        }
++
++        /// Custom StartPos for a level, read from disk the first time it's needed.
++        static std::vector<Entry>& entriesFor(std::string const& key) {
++            auto it = s_cache.find(key);
++            if (it != s_cache.end()) return it->second;
++
++            auto& entries = s_cache[key];
++            if (!rememberBetweenSessions()) return entries;
++
++            auto path = storageDir() / fmt::format("{}.json", key);
++            if (!path.exists()) return entries;
++
++            auto res = geode::utils::file::readJson(path);
++            if (!res) {
++                geode::log::warn("Failed to read custom StartPos file {}: {}", key, res.unwrapErr());
++                return entries;
++            }
++
++            matjson::Value const& root = res.unwrap();
++            auto list = root["startpos"].asArray();
++            if (!list) return entries;
++
++            for (auto const& v : list.unwrap()) entries.push_back(entryFromJson(v));
++
++            return entries;
++        }
++
++        static void saveEntries(std::string const& key, std::string const& levelName) {
++            if (!rememberBetweenSessions()) return;
++
++            auto& entries = entriesFor(key);
++            auto dir = storageDir();
++            auto path = dir / fmt::format("{}.json", key);
++
++            if (entries.empty()) {
++                if (path.exists()) (void) asp::fs::remove(path);
++                return;
++            }
++
++            auto root = entriesToJson(entries, key, levelName);
++
++            (void) asp::fs::createDirAll(dir);
++            auto res = geode::utils::file::writeString(path, root.dump());
++            if (!res) geode::log::error("Failed to save custom StartPos file {}: {}", key, res.unwrapErr());
++        }
++
++        static Entry entryFromObject(StartPosObject* obj, cocos2d::CCPoint const& position) {
++            auto* s = obj->m_startSettings;
++            Entry e;
++            e.x = position.x;
++            e.y = position.y;
++            e.mode = s->m_startMode;
++            e.speed = static_cast<int>(s->m_startSpeed);
++            e.mini = s->m_startMini;
++            e.dual = s->m_startDual;
++            e.mirror = s->m_mirrorMode;
++            e.flipped = s->m_isFlipped;
++            e.reverse = s->m_reverseGameplay;
++            e.rotate = s->m_rotateGameplay;
++            e.freeMode = s->m_freeMode;
++            e.channel = s->m_targetChannel;
++            e.yVelocity = s->m_yVelocity;
++            return e;
++        }
++
++        static void applyEntry(StartPosObject* obj, Entry const& e) {
++            auto* s = obj->m_startSettings;
++            s->m_startMode = e.mode;
++            s->m_startSpeed = static_cast<Speed>(e.speed);
++            s->m_startMini = e.mini;
++            s->m_startDual = e.dual;
++            s->m_mirrorMode = e.mirror;
++            s->m_isFlipped = e.flipped;
++            s->m_reverseGameplay = e.reverse;
++            s->m_rotateGameplay = e.rotate;
++            s->m_freeMode = e.freeMode;
++            s->m_targetChannel = e.channel;
++            s->m_yVelocity = e.yVelocity;
++            // "disabled" StartPos are never picked automatically when the level loads,
++            // so the level still starts where it normally would (GD does the same for its own live StartPos)
++            s->m_disableStartPos = true;
++            s->m_startPosName = "Custom"; // shown under the StartPos Switcher counter
++
++            cocos2d::CCPoint pos{e.x, e.y};
++            obj->setStartPos(pos);
++            obj->setPosition(pos);
++        }
++
++        static void notify(std::string const& text, geode::NotificationIcon icon = geode::NotificationIcon::None) {
++            geode::Notification::create(text, icon)->show();
++        }
++
++        static bool s_shownSwitcherHint = false;
++        static std::chrono::steady_clock::time_point s_clearRequestedAt{};
++
++        class $modify(CustomStartPosPLHook, PlayLayer) {
++            struct Fields {
++                std::string m_key;
++                /// StartPos objects we added to the level; same order as the level's entries (only filled while injected).
++                std::vector<geode::Ref<StartPosObject>> m_objects;
++                bool m_injected = false;
++                geode::Ref<cocos2d::CCNode> m_markers;
++
++                /// A StartPos to switch to on the next respawn
++                bool m_hasPending = false;
++                geode::Ref<StartPosObject> m_pendingTarget;
++                StartPosObject* m_pendingFrom = nullptr;
++                bool m_applyingPending = false;
++            };
++
++            static void onModify(auto& self) {
++                // add our StartPos before anything else (GD, StartPos Switcher, Start From %) looks at the list
++                FIRST_HOOKS(PlayLayer, "setupHasCompleted");
++            }
++
++            static CustomStartPosPLHook* from(PlayLayer* pl) { return static_cast<CustomStartPosPLHook*>(pl); }
++
++            static bool featureEnabled() { return config::get<"level.customstartpos", bool>(false); }
++
++            float percentAt(float x) const {
++                if (m_levelLength <= 0.f) return 0.f;
++                return std::clamp(x / m_levelLength * 100.f, 0.f, 100.f);
++            }
++
++            void ensureStartPosArray() {
++                if (m_startPosObjects) return;
++                m_startPosObjects = cocos2d::CCArray::create();
++                m_startPosObjects->retain();
++            }
++
++            /// Keeps the level's StartPos list in level order, so switching goes left to right.
++            void sortStartPosArray() {
++                if (!m_startPosObjects) return;
++                std::vector<geode::Ref<StartPosObject>> sorted;
++                for (auto* obj : geode::cocos::CCArrayExt<StartPosObject*>(m_startPosObjects))
++                    sorted.emplace_back(obj);
++                std::ranges::stable_sort(sorted, [](auto const& a, auto const& b) {
++                    return a->getPositionX() < b->getPositionX();
++                });
++                m_startPosObjects->removeAllObjects();
++                for (auto& obj : sorted) m_startPosObjects->addObject(obj);
++            }
++
++            StartPosObject* createCustomObject(Entry const& e) {
++                // build it the same way GD builds its own live StartPos, then overwrite every field
++                auto* obj = this->createLiveStartPosObject();
++                if (!obj || !obj->m_startSettings) return nullptr;
++                applyEntry(obj, e);
++                return obj;
++            }
++
++            /// The last StartPos at or before `x`, or nullptr for the level start.
++            StartPosObject* startPosBefore(float x) {
++                StartPosObject* best = nullptr;
++                if (!m_startPosObjects) return best;
++                for (auto* obj : geode::cocos::CCArrayExt<StartPosObject*>(m_startPosObjects)) {
++                    if (obj->getPositionX() > x) continue;
++                    if (!best || obj->getPositionX() >= best->getPositionX()) best = obj;
++                }
++                return best;
++            }
++
++            /// Respawn at `target` (nullptr = level start) on the next death/restart, unless the
++            /// player picks a different StartPos themselves before that.
++            void requestRespawnAt(StartPosObject* target) {
++                auto f = m_fields.self();
++                f->m_hasPending = true;
++                f->m_pendingTarget = target;
++                f->m_pendingFrom = m_startPosObject;
++            }
++
++            void cancelPendingFor(StartPosObject* obj) {
++                auto f = m_fields.self();
++                if (f->m_hasPending && f->m_pendingTarget == obj) {
++                    f->m_hasPending = false;
++                    f->m_pendingTarget = nullptr;
++                }
++            }
++
++            void afterListChanged() {
++                refreshStartPosSwitcher(this);
++                this->rebuildMarkers();
++            }
++
++            void rebuildMarkers() {
++                auto f = m_fields.self();
++                if (!m_objectLayer) return;
++
++                if (!f->m_markers) {
++                    auto* node = cocos2d::CCNode::create();
++                    node->setID("custom-startpos-markers"_spr);
++                    m_objectLayer->addChild(node, 9999);
++                    f->m_markers = node;
++                }
++
++                f->m_markers->removeAllChildren();
++                bool show = f->m_injected && config::get<"level.customstartpos.showmarkers", bool>(false);
++                f->m_markers->setVisible(show);
++                if (!show) return;
++
++                // the editor's StartPos icon, or the practice checkpoint if that sheet isn't loaded
++                auto* cache = cocos2d::CCSpriteFrameCache::sharedSpriteFrameCache();
++                auto* frame = cache->spriteFrameByName("edit_eStartPosBtn_001.png");
++                if (!frame) frame = cache->spriteFrameByName("checkpoint_01_001.png");
++                if (!frame) return;
++
++                for (auto const& e : entriesFor(f->m_key)) {
++                    auto* sprite = cocos2d::CCSprite::createWithSpriteFrame(frame);
++                    if (!sprite) continue;
++                    sprite->setPosition({e.x, e.y});
++                    sprite->setOpacity(120);
++                    sprite->setFlipY(e.flipped);
++                    f->m_markers->addChild(sprite);
++                }
++            }
++
++            /// Adds/removes our StartPos objects to/from the level so it matches the toggle.
++            void syncInjected() {
++                auto f = m_fields.self();
++                if (f->m_key.empty()) return; // level hasn't finished loading
++                bool enabled = featureEnabled();
++                if (enabled == f->m_injected) return;
++
++                if (enabled) {
++                    this->ensureStartPosArray();
++                    for (auto const& e : entriesFor(f->m_key)) {
++                        auto* obj = this->createCustomObject(e);
++                        f->m_objects.emplace_back(obj);
++                        if (obj) m_startPosObjects->addObject(obj);
++                    }
++                    this->sortStartPosArray();
++                    f->m_injected = true;
++                } else {
++                    bool activeRemoved = false;
++                    float activeX = 0.f;
++                    for (auto& obj : f->m_objects) {
++                        if (!obj) continue;
++                        if (obj == m_startPosObject) {
++                            activeRemoved = true;
++                            activeX = obj->getPositionX();
++                        }
++                        if (m_startPosObjects) m_startPosObjects->removeObject(obj);
++                        this->cancelPendingFor(obj);
++                    }
++                    f->m_objects.clear();
++                    f->m_injected = false;
++                    if (activeRemoved) this->requestRespawnAt(this->startPosBefore(activeX));
++                }
++
++                this->afterListChanged();
++            }
++
++            void removeEntryAt(size_t index) {
++                auto f = m_fields.self();
++                auto& entries = entriesFor(f->m_key);
++                if (index >= entries.size()) return;
++
++                float removedX = entries[index].x;
++                geode::Ref<StartPosObject> obj = nullptr;
++                if (f->m_injected && index < f->m_objects.size()) {
++                    obj = f->m_objects[index];
++                    f->m_objects.erase(f->m_objects.begin() + index);
++                }
++                entries.erase(entries.begin() + index);
++                saveEntries(f->m_key, m_level->m_levelName);
++
++                if (obj) {
++                    if (m_startPosObjects) m_startPosObjects->removeObject(obj);
++                    this->cancelPendingFor(obj);
++                    // the StartPos we're playing from is gone: respawn at the one before it
++                    if (obj == m_startPosObject)
++                        this->requestRespawnAt(this->startPosBefore(removedX));
++                }
++            }
++
++            // ---- actions (menu buttons / keybinds) ----
++
++            void placeHere() {
++                auto f = m_fields.self();
++                if (f->m_key.empty()) return;
++                if (!m_player1 || m_player1->m_isDead || m_hasCompletedLevel) {
++                    notify(i18n::get_("level.customstartpos.msg.cantplace"), geode::NotificationIcon::Warning);
++                    return;
++                }
++
++                // placing one turns the feature on
++                if (!featureEnabled()) config::set("level.customstartpos", true);
++                this->syncInjected();
++
++                auto* obj = this->createLiveStartPosObject();
++                if (!obj || !obj->m_startSettings) {
++                    notify(i18n::get_("level.customstartpos.msg.cantplace"), geode::NotificationIcon::Error);
++                    return;
++                }
++
++                auto entry = entryFromObject(obj, m_player1->getPosition());
++                applyEntry(obj, entry);
++
++                auto& entries = entriesFor(f->m_key);
++                entries.push_back(entry);
++                f->m_objects.emplace_back(obj);
++                saveEntries(f->m_key, m_level->m_levelName);
++
++                this->ensureStartPosArray();
++                m_startPosObjects->addObject(obj);
++                this->sortStartPosArray();
++
++                bool autoSelect = config::get<"level.customstartpos.autoselect", bool>(true);
++                if (autoSelect) this->requestRespawnAt(obj);
++
++                this->afterListChanged();
++
++                notify(
++                    i18n::format("level.customstartpos.msg.placed", fmt::format("{:.1f}", this->percentAt(entry.x)), entries.size()),
++                    geode::NotificationIcon::Success
++                );
++
++                if (!s_shownSwitcherHint && !config::get<"level.startpos_switcher", bool>(false)) {
++                    s_shownSwitcherHint = true;
++                    notify(i18n::get_("level.customstartpos.msg.switcherhint"));
++                }
++            }
++
++            void removeOne() {
++                auto f = m_fields.self();
++                if (f->m_key.empty()) return;
++                auto& entries = entriesFor(f->m_key);
++                if (entries.empty()) {
++                    notify(i18n::get_("level.customstartpos.msg.none"), geode::NotificationIcon::Warning);
++                    return;
++                }
++
++                // the custom StartPos you're currently playing from...
++                size_t index = entries.size();
++                if (f->m_injected && m_startPosObject) {
++                    for (size_t i = 0; i < f->m_objects.size(); i++) {
++                        if (f->m_objects[i] == m_startPosObject) {
++                            index = i;
++                            break;
++                        }
++                    }
++                }
++
++                // ...or else the one closest to your icon
++                if (index == entries.size()) {
++                    float px = m_player1 ? m_player1->getPositionX() : 0.f;
++                    float bestDist = FLT_MAX;
++                    for (size_t i = 0; i < entries.size(); i++) {
++                        float dist = std::abs(entries[i].x - px);
++                        if (dist < bestDist) {
++                            bestDist = dist;
++                            index = i;
++                        }
++                    }
++                }
++
++                float percent = this->percentAt(entries[index].x);
++                this->removeEntryAt(index);
++                this->afterListChanged();
++
++                notify(
++                    i18n::format("level.customstartpos.msg.removed", fmt::format("{:.1f}", percent)),
++                    geode::NotificationIcon::Success
++                );
++            }
++
++            void clearAll() {
++                auto f = m_fields.self();
++                if (f->m_key.empty()) return;
++                auto& entries = entriesFor(f->m_key);
++                if (entries.empty()) {
++                    notify(i18n::get_("level.customstartpos.msg.none"), geode::NotificationIcon::Warning);
++                    return;
++                }
++
++                // ask for a second press within a few seconds, so one misclick can't wipe them
++                auto now = std::chrono::steady_clock::now();
++                if (now - s_clearRequestedAt > std::chrono::seconds(4)) {
++                    s_clearRequestedAt = now;
++                    notify(i18n::format("level.customstartpos.msg.confirmclear", entries.size()), geode::NotificationIcon::Warning);
++                    return;
++                }
++                s_clearRequestedAt = {};
++
++                size_t count = entries.size();
++                while (!entries.empty())
++                    this->removeEntryAt(entries.size() - 1);
++                this->afterListChanged();
++
++                notify(i18n::format("level.customstartpos.msg.cleared", count), geode::NotificationIcon::Success);
++            }
++
++            void exportToFile() {
++                auto f = m_fields.self();
++                if (f->m_key.empty()) return;
++                auto const& entries = entriesFor(f->m_key);
++                if (entries.empty()) {
++                    notify(i18n::get_("level.customstartpos.msg.none"), geode::NotificationIcon::Warning);
++                    return;
++                }
++
++                std::string levelName = m_level->m_levelName;
++                std::string text = entriesToJson(entries, f->m_key, levelName).dump();
++                size_t count = entries.size();
++
++                std::string fileName;
++                for (unsigned char c : levelName) {
++                    if (fileName.size() >= 40) break;
++                    fileName += std::isalnum(c) || c == ' ' || c == '-' ? static_cast<char>(c) : '_';
++                }
++                if (fileName.empty()) fileName = "Level";
++                fileName += " - StartPos.json";
++
++                geode::utils::file::FilePickOptions::Filter filter;
++                filter.description = "Custom StartPos (*.json)";
++                filter.files.insert("*.json");
++                geode::async::spawn(
++                    geode::utils::file::pick(
++                        geode::utils::file::PickMode::SaveFile,
++                        {geode::Mod::get()->getSaveDir() / fileName, {filter}}
++                    ),
++                    [text = std::move(text), count](geode::Result<std::optional<asp::fs::Path>> res) {
++                        auto path = std::move(res).unwrapOrDefault().value_or("");
++                        if (path.empty()) return;
++                        auto written = geode::utils::file::writeString(path, text);
++                        if (!written) {
++                            notify(i18n::format("level.customstartpos.msg.importfailed", written.unwrapErr()), geode::NotificationIcon::Error);
++                            return;
++                        }
++                        notify(i18n::format("level.customstartpos.msg.exported", count), geode::NotificationIcon::Success);
++                    }
++                );
++            }
++
++            /// Adds the StartPos from an exported file (skips ones already at the same spot).
++            void importJson(matjson::Value const& root) {
++                auto f = m_fields.self();
++                if (f->m_key.empty()) return;
++
++                auto fileKey = root["key"].asString().unwrapOr(std::string());
++                if (!fileKey.empty() && fileKey != f->m_key) {
++                    auto name = root["level"].asString().unwrapOr(fileKey);
++                    notify(i18n::format("level.customstartpos.msg.wronglevel", name), geode::NotificationIcon::Warning);
++                    return;
++                }
++                auto list = root["startpos"].asArray();
++                if (!list) {
++                    notify(i18n::format("level.customstartpos.msg.importfailed", "not a StartPos file"), geode::NotificationIcon::Error);
++                    return;
++                }
++
++                // placing/importing turns the feature on (this also adds the level's existing ones)
++                if (!featureEnabled()) config::set("level.customstartpos", true);
++                this->syncInjected();
++
++                auto& entries = entriesFor(f->m_key);
++                size_t added = 0, skipped = 0;
++                for (auto const& v : list.unwrap()) {
++                    Entry e = entryFromJson(v);
++                    if (e.x < 0.f || (m_levelLength > 0.f && e.x > m_levelLength + 1000.f)) { ++skipped; continue; }
++                    bool exists = std::ranges::any_of(entries, [&](Entry const& other) {
++                        return std::abs(other.x - e.x) < 1.f && std::abs(other.y - e.y) < 1.f;
++                    });
++                    if (exists) { ++skipped; continue; }
++
++                    auto* obj = this->createCustomObject(e);
++                    if (!obj) { ++skipped; continue; }
++                    entries.push_back(e);
++                    f->m_objects.emplace_back(obj);
++                    this->ensureStartPosArray();
++                    m_startPosObjects->addObject(obj);
++                    ++added;
++                }
++
++                if (added > 0) {
++                    saveEntries(f->m_key, m_level->m_levelName);
++                    this->sortStartPosArray();
++                    this->afterListChanged();
++                }
++                notify(i18n::format("level.customstartpos.msg.imported", added, skipped), geode::NotificationIcon::Success);
++            }
++
++            void importFromFile() {
++                auto f = m_fields.self();
++                if (f->m_key.empty()) return;
++                std::string key = f->m_key;
++
++                geode::utils::file::FilePickOptions::Filter filter;
++                filter.description = "Custom StartPos (*.json)";
++                filter.files.insert("*.json");
++                geode::async::spawn(
++                    geode::utils::file::pick(
++                        geode::utils::file::PickMode::OpenFile,
++                        {geode::Mod::get()->getSaveDir(), {filter}}
++                    ),
++                    [key](geode::Result<std::optional<asp::fs::Path>> res) {
++                        auto path = std::move(res).unwrapOrDefault().value_or("");
++                        if (path.empty() || !path.exists()) return;
++
++                        // the level may have been closed while the file dialog was open
++                        auto* pl = utils::get<PlayLayer>();
++                        if (!pl || from(pl)->m_fields->m_key != key) {
++                            notify(i18n::get_("level.customstartpos.msg.notinlevel"), geode::NotificationIcon::Warning);
++                            return;
++                        }
++
++                        auto json = geode::utils::file::readJson(path);
++                        if (!json) {
++                            notify(i18n::format("level.customstartpos.msg.importfailed", json.unwrapErr()), geode::NotificationIcon::Error);
++                            return;
++                        }
++                        from(pl)->importJson(json.unwrap());
++                    }
++                );
++            }
++
++            // ---- hooks ----
++
++            bool init(GJGameLevel* level, bool dontCreateObjects) {
++                auto f = m_fields.self();
++                f->m_key.clear();
++                f->m_objects.clear();
++                f->m_injected = false;
++                f->m_hasPending = false;
++                return PlayLayer::init(level, dontCreateObjects);
++            }
++
++            void setupHasCompleted() {
++                auto f = m_fields.self();
++                f->m_key = levelKey(m_level);
++                this->syncInjected();
++
++                PlayLayer::setupHasCompleted();
++
++                // make sure GD's own StartPos setup didn't drop any of ours from the list
++                if (f->m_injected) {
++                    this->ensureStartPosArray();
++                    bool changed = false;
++                    for (auto& obj : f->m_objects) {
++                        if (!obj || m_startPosObjects->containsObject(obj)) continue;
++                        m_startPosObjects->addObject(obj);
++                        changed = true;
++                    }
++                    if (changed) this->sortStartPosArray();
++                }
++
++                this->afterListChanged();
++            }
++
++            void resetLevel() {
++                auto f = m_fields.self();
++
++                // the toggle may have been flipped by a keybind or a profile switch
++                this->syncInjected();
++
++                if (f->m_hasPending && !f->m_applyingPending) {
++                    f->m_hasPending = false;
++                    geode::Ref<StartPosObject> target = f->m_pendingTarget;
++                    f->m_pendingTarget = nullptr;
++
++                    // only if the player hasn't switched StartPos on their own in the meantime
++                    if (f->m_pendingFrom == m_startPosObject && target != m_startPosObject) {
++                        f->m_applyingPending = true;
++                        m_activatedCheckpoint = nullptr;
++                        this->switchToStartPosObject(target);
++                        f->m_applyingPending = false;
++                        refreshStartPosSwitcher(this);
++                        return;
++                    }
++                }
++
++                PlayLayer::resetLevel();
++            }
++        };
++
++        /// Custom StartPos: place your own StartPos objects in any level. They are added to the level's StartPos list,
++        /// so the StartPos Switcher, Start From % and respawning work with them exactly like with normal StartPos.
++        class $hack(CustomStartPos) {
++            template <auto Method>
++            static void withPlayLayer() {
++                auto* pl = utils::get<PlayLayer>();
++                if (!pl) {
++                    notify(i18n::get_("level.customstartpos.msg.notinlevel"), geode::NotificationIcon::Warning);
++                    return;
++                }
++                (CustomStartPosPLHook::from(pl)->*Method)();
++            }
++
++            void init() override {
++                config::setIfEmpty("level.customstartpos", false);
++                config::setIfEmpty("level.customstartpos.autoselect", true);
++                // markers are off by default now (they show GD's "StartPos" icon in the level); the old
++                // setting defaulted to on, so it's dropped instead of carried over
++                if (config::has("level.customstartpos.markers")) config::erase("level.customstartpos.markers");
++                config::setIfEmpty("level.customstartpos.showmarkers", false);
++                config::setIfEmpty("level.customstartpos.save", true);
++
++                auto tab = gui::MenuTab::find("tab.level");
++                tab->addToggle("level.customstartpos")
++                   ->setDescription()
++                   ->handleKeybinds()
++                   ->callback([](bool) {
++                       if (auto* pl = utils::get<PlayLayer>())
++                           CustomStartPosPLHook::from(pl)->syncInjected();
++                   })
++                   ->addOptions([](auto options) {
++                       options->addButton("level.customstartpos.place")
++                              ->setDescription()
++                              ->callback(withPlayLayer<&CustomStartPosPLHook::placeHere>)
++                              ->handleKeybinds();
++                       options->addButton("level.customstartpos.remove")
++                              ->setDescription()
++                              ->callback(withPlayLayer<&CustomStartPosPLHook::removeOne>)
++                              ->handleKeybinds();
++                       options->addButton("level.customstartpos.clear")
++                              ->setDescription()
++                              ->callback(withPlayLayer<&CustomStartPosPLHook::clearAll>);
++                       options->addToggle("level.customstartpos.autoselect")->setDescription();
++                       options->addToggle("level.customstartpos.showmarkers")
++                              ->setDescription()
++                              ->callback([](bool) {
++                                  if (auto* pl = utils::get<PlayLayer>())
++                                      CustomStartPosPLHook::from(pl)->rebuildMarkers();
++                              });
++                       options->addToggle("level.customstartpos.save")->setDescription();
++                       options->addButton("level.customstartpos.export")
++                              ->setDescription()
++                              ->callback(withPlayLayer<&CustomStartPosPLHook::exportToFile>);
++                       options->addButton("level.customstartpos.import")
++                              ->setDescription()
++                              ->callback(withPlayLayer<&CustomStartPosPLHook::importFromFile>);
++                   });
++            }
++
++            [[nodiscard]] const char* getId() const override { return "Custom StartPos"; }
++        };
++
++        REGISTER_HACK(CustomStartPos)
++    }
++}
+diff --git a/src/hacks/Level/StartPosShared.hpp b/src/hacks/Level/StartPosShared.hpp
+new file mode 100644
+index 0000000..2c7609c
+--- /dev/null
++++ b/src/hacks/Level/StartPosShared.hpp
+@@ -0,0 +1,9 @@
++#pragma once
++
++class PlayLayer;
++
++namespace eclipse::hacks::Level {
++    /// Re-reads the level's StartPos list into the StartPos Switcher.
++    /// Call this after adding StartPos objects to (or removing them from) PlayLayer::m_startPosObjects.
++    void refreshStartPosSwitcher(PlayLayer* playLayer);
++}
+\ No newline at end of file
+diff --git a/src/hacks/Level/StartPosSwitcher.cpp b/src/hacks/Level/StartPosSwitcher.cpp
+index ddce10e..654b267 100644
+--- a/src/hacks/Level/StartPosSwitcher.cpp
++++ b/src/hacks/Level/StartPosSwitcher.cpp
+@@ -14,6 +14,8 @@
+ #include <Geode/utils/cocos.hpp>
+ #include <modules/labels/variables.hpp>
+ 
++#include "StartPosShared.hpp"
++
+ namespace eclipse::hacks::Level {
+     static std::vector<StartPosObject*> startPosObjects;
+     static bool levelFinishedLoading = false;
+@@ -73,6 +75,10 @@ namespace eclipse::hacks::Level {
+         }
+     }
+ 
++    void refreshStartPosSwitcher(PlayLayer* playLayer) {
++        if (playLayer) refreshStartPosObjects(playLayer);
++    }
++
+     class $hack(StartPosSwitcher) {
+     public:
+         void init() override {
+@@ -295,7 +301,9 @@ namespace eclipse::hacks::Level {
+         }
+ 
+         void update(float dt) override {
+-            if (!config::get<"level.startpos_switcher", bool>() ||
++            // hidden while the level has no StartPos (Custom StartPos can add some later)
++            if (startPosObjects.empty() ||
++                !config::get<"level.startpos_switcher", bool>() ||
+                 !config::get<"level.startpos_switcher.label", bool>(true)) {
+                 setVisibility(false);
+                 m_timeSinceAction = 0.f;
+@@ -375,8 +383,8 @@ namespace eclipse::hacks::Level {
+             refreshStartPosObjects(this);
+             levelFinishedLoading = true;
+ 
+-            if (startPosObjects.empty()) return;
+-
++            // always created: StartPos can be added after the level loads (Custom StartPos),
++            // and the switcher hides itself while there are none
+             auto* switcher = StartposSwitcherNode::create(this);
+             if (!switcher) return;
+             switcher->setID("startpos-switcher"_spr);

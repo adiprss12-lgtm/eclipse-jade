@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 07/34] Global: Save Backups
+
+---
+ src/hacks/Global/SaveBackups.cpp | 137 +++++++++++++++++++++++++++++++
+ 1 file changed, 137 insertions(+)
+ create mode 100644 src/hacks/Global/SaveBackups.cpp
+
+diff --git a/src/hacks/Global/SaveBackups.cpp b/src/hacks/Global/SaveBackups.cpp
+new file mode 100644
+index 0000000..41877cd
+--- /dev/null
++++ b/src/hacks/Global/SaveBackups.cpp
+@@ -0,0 +1,137 @@
++#include <asp/fs/fs.hpp>
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/button.hpp>
++#include <modules/gui/components/input-int.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <set>
++
++namespace eclipse::hacks::Global {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsSaveBackups{
++        {"global.savebackups", "Save Backups"},
++        {"global.savebackups.desc", "Backs up your GD save files (CCGameManager/CCLocalLevels) every time the game starts."},
++        {"global.savebackups.keep", "Backups To Keep"},
++        {"global.savebackups.now", "Back Up Now"},
++        {"global.savebackups.open", "Open Backups Folder"},
++    };
++
++    /// Save Backups: copies the game's save files into Eclipse's save folder every time the game starts,
++    /// keeping the newest N copies. Files are stored as "<timestamp>_<file name>".
++    class $hack(SaveBackups) {
++        static constexpr std::array SAVE_FILES = {
++            "CCGameManager.dat", "CCGameManager2.dat", "CCLocalLevels.dat", "CCLocalLevels2.dat"
++        };
++        static constexpr size_t TIMESTAMP_LENGTH = 19; // "YYYY-MM-DD_HH-MM-SS"
++
++        static asp::fs::Path backupsDir() {
++            return geode::Mod::get()->getSaveDir() / "save-backups";
++        }
++
++        static void pruneOldBackups(int keep) {
++            auto dir = backupsDir();
++            auto iter = asp::fs::iterDir(dir);
++            if (!iter) return;
++
++            std::vector<std::string> files;
++            std::set<std::string> timestamps;
++            while (auto entry = iter.unwrap().next()) {
++                auto& itemRes = entry.value();
++                if (!itemRes) continue;
++                auto& item = itemRes.unwrap();
++                if (!item.isFile()) continue;
++                auto name = item.path.filename();
++                if (!name) continue;
++                std::string fileName(name->view());
++                if (fileName.size() <= TIMESTAMP_LENGTH) continue;
++                timestamps.insert(fileName.substr(0, TIMESTAMP_LENGTH));
++                files.push_back(std::move(fileName));
++            }
++
++            keep = std::max(keep, 1);
++            if (static_cast<int>(timestamps.size()) <= keep) return;
++
++            // timestamps sort chronologically, so the first ones are the oldest
++            size_t toRemove = timestamps.size() - static_cast<size_t>(keep);
++            std::set<std::string> removeStamps;
++            for (auto it = timestamps.begin(); toRemove > 0; ++it, --toRemove)
++                removeStamps.insert(*it);
++
++            for (auto const& file : files) {
++                if (!removeStamps.contains(file.substr(0, TIMESTAMP_LENGTH))) continue;
++                auto res = asp::fs::remove(dir / file);
++                if (!res) geode::log::warn("Failed to remove old save backup {}: {}", file, res.unwrapErr());
++            }
++        }
++
++        static void backupNow(int keep) {
++            auto now = std::time(nullptr);
++            std::tm tm{};
++        #ifdef GEODE_IS_WINDOWS
++            localtime_s(&tm, &now);
++        #else
++            localtime_r(&now, &tm);
++        #endif
++            auto stamp = fmt::format(
++                "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
++                tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec
++            );
++
++            auto target = backupsDir();
++            auto dirRes = asp::fs::createDirAll(target);
++            if (!dirRes) {
++                geode::log::error("Failed to create save backup folder: {}", dirRes.unwrapErr());
++                return;
++            }
++
++            auto source = geode::dirs::getSaveDir();
++            for (auto file : SAVE_FILES) {
++                // files that don't exist (e.g. the "2" copies) simply fail to read and are skipped
++                auto data = geode::utils::file::readBinary(source / file);
++                if (!data) continue;
++
++                auto res = geode::utils::file::writeBinary(target / fmt::format("{}_{}", stamp, file), data.unwrap());
++                if (!res) geode::log::warn("Failed to write backup of {}: {}", file, res.unwrapErr());
++            }
++
++            geode::log::info("Created save backup {}", stamp);
++            pruneOldBackups(keep);
++        }
++
++        static void openBackupsFolder() {
++            auto dir = backupsDir();
++            (void) asp::fs::createDirAll(dir);
++            geode::utils::file::openFolder(dir);
++        }
++
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.global");
++            config::setIfEmpty("global.savebackups.keep", 5);
++
++            tab->addToggle("global.savebackups")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputInt("global.savebackups.keep", 1, 100);
++                   options->addButton("global.savebackups.now")->callback([] {
++                       backupNow(config::get<int>("global.savebackups.keep", 5));
++                   });
++                   options->addButton("global.savebackups.open")->callback(openBackupsFolder);
++               });
++        }
++
++        void lateInit() override {
++            if (!config::get<bool>("global.savebackups", false)) return;
++            int keep = config::get<int>("global.savebackups.keep", 5);
++            // run off the main thread so startup isn't slowed down by large save files
++            std::thread([keep] { backupNow(keep); }).detach();
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Save Backups"; }
++    };
++
++    REGISTER_HACK(SaveBackups)
++}

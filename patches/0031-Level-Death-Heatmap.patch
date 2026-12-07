@@ -1,0 +1,291 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:34:45 +0200
+Subject: [PATCH 31/34] Level: Death Heatmap
+
+---
+ src/hacks/Level/DeathHeatmap.cpp | 275 +++++++++++++++++++++++++++++++
+ 1 file changed, 275 insertions(+)
+ create mode 100644 src/hacks/Level/DeathHeatmap.cpp
+
+diff --git a/src/hacks/Level/DeathHeatmap.cpp b/src/hacks/Level/DeathHeatmap.cpp
+new file mode 100644
+index 0000000..234fd3e
+--- /dev/null
++++ b/src/hacks/Level/DeathHeatmap.cpp
+@@ -0,0 +1,275 @@
++#include <asp/fs/fs.hpp>
++#include <modules/config/config.hpp>
++#include <modules/gui/color.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/button.hpp>
++#include <modules/gui/components/color.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/PlayLayer.hpp>
++#include <Geode/ui/Notification.hpp>
++#include <Geode/utils/file.hpp>
++
++#include <algorithm>
++#include <array>
++#include <cctype>
++
++namespace eclipse::hacks::Level {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsDeathHeatmap{
++        {"level.deathheatmap", "Death Heatmap"},
++        {"level.deathheatmap.desc", "Remembers where you die in each level and colors the progress bar: the redder a part, the more often you've died there. Platformer levels aren't counted."},
++        {"level.deathheatmap.inlevel", "Show In Level"},
++        {"level.deathheatmap.inlevel.desc", "Also tints the level itself where you die most."},
++        {"level.deathheatmap.practice", "Count Practice Deaths"},
++        {"level.deathheatmap.practice.desc", "Also counts deaths in practice mode."},
++        {"level.deathheatmap.color", "Color"},
++        {"level.deathheatmap.reset", "Reset Heatmap For This Level"},
++        {"level.deathheatmap.reset.desc", "Forgets the deaths recorded for the current level."},
++        {"level.deathheatmap.msg.reset", "Death heatmap reset for this level."},
++        {"level.deathheatmap.msg.notinlevel", "Open a level first."},
++    };
++
++    /// Death Heatmap: counts deaths per 0.5% of the level (saved per level) and draws them on the progress bar.
++    namespace death_heatmap {
++        constexpr int BINS = 200;
++
++        struct Heatmap {
++            std::string key;
++            std::string levelName;
++            std::vector<int> bins = std::vector<int>(BINS, 0);
++            int max = 0;
++        };
++
++        static Heatmap s_heatmap;
++
++        static bool heatmapEnabled() { return config::get<"level.deathheatmap", bool>(false); }
++
++        static asp::fs::Path heatmapDir() { return geode::Mod::get()->getSaveDir() / "death-heatmap"; }
++
++        static std::string heatmapLevelKey(GJGameLevel* level) {
++            if (!level) return {};
++            int id = level->m_levelID.value();
++            if (level->m_levelType == GJLevelType::Main) return fmt::format("main-{}", id);
++            if (level->m_levelType != GJLevelType::Editor && id > 0) return fmt::format("online-{}", id);
++            uint32_t hash = 2166136261u; // FNV-1a of the name, local levels have no ID
++            std::string safe;
++            for (unsigned char c : std::string(level->m_levelName)) {
++                hash = (hash ^ c) * 16777619u;
++                if (safe.size() < 32) safe += std::isalnum(c) ? static_cast<char>(c) : '_';
++            }
++            return fmt::format("local-{}-{:08x}", safe, hash);
++        }
++
++        static void loadHeatmap(std::string const& key, std::string const& levelName) {
++            s_heatmap = Heatmap{};
++            s_heatmap.key = key;
++            s_heatmap.levelName = levelName;
++            if (key.empty()) return;
++
++            auto path = heatmapDir() / fmt::format("{}.json", key);
++            if (!path.exists()) return;
++            auto res = geode::utils::file::readJson(path);
++            if (!res) return;
++            auto bins = res.unwrap()["bins"].asArray();
++            if (!bins) return;
++            for (size_t i = 0; i < bins.unwrap().size() && i < BINS; ++i) {
++                int count = static_cast<int>(bins.unwrap()[i].asInt().unwrapOr(0));
++                s_heatmap.bins[i] = std::max(count, 0);
++                s_heatmap.max = std::max(s_heatmap.max, s_heatmap.bins[i]);
++            }
++        }
++
++        static void saveHeatmap() {
++            if (s_heatmap.key.empty()) return;
++            auto path = heatmapDir() / fmt::format("{}.json", s_heatmap.key);
++            if (s_heatmap.max == 0) {
++                if (path.exists()) (void) asp::fs::remove(path);
++                return;
++            }
++            auto bins = matjson::Value::array();
++            for (int count : s_heatmap.bins) bins.push(count);
++            auto root = matjson::Value::object();
++            root["version"] = 1;
++            root["level"] = s_heatmap.levelName;
++            root["binPercent"] = 100.0 / BINS;
++            root["bins"] = std::move(bins);
++            (void) asp::fs::createDirAll(heatmapDir());
++            auto res = geode::utils::file::writeString(path, root.dump());
++            if (!res) geode::log::warn("Death Heatmap: couldn't save {}: {}", s_heatmap.key, res.unwrapErr());
++        }
++
++        /// Draw node that is never culled (GD's CCDrawNode skips drawing outside its "area" otherwise).
++        class HeatmapDrawNode : public cocos2d::CCDrawNode {
++        public:
++            static HeatmapDrawNode* create() {
++                auto ret = new HeatmapDrawNode();
++                if (ret->init()) {
++                    ret->autorelease();
++                    ret->m_bUseArea = false;
++                    return ret;
++                }
++                delete ret;
++                return nullptr;
++            }
++        };
++
++        class $modify(DeathHeatmapPLHook, PlayLayer) {
++            struct Fields {
++                geode::Ref<HeatmapDrawNode> m_barNode;
++                geode::Ref<HeatmapDrawNode> m_levelNode;
++                bool m_dirty = true;
++                bool m_wasEnabled = false;
++            };
++
++            static DeathHeatmapPLHook* from(PlayLayer* pl) { return static_cast<DeathHeatmapPLHook*>(pl); }
++
++            void markDirty() { m_fields->m_dirty = true; }
++
++            void redrawHeatmap() {
++                auto fields = m_fields.self();
++                fields->m_dirty = false;
++                bool enabled = heatmapEnabled() && !m_isPlatformer;
++
++                // progress bar: the fill is a child of the bar sprite, draw on top of it
++                auto* bar = m_progressFill ? m_progressFill->getParent() : nullptr;
++                if (!fields->m_barNode && enabled && bar) {
++                    auto* node = HeatmapDrawNode::create();
++                    node->setID("death-heatmap-bar"_spr);
++                    bar->addChild(node, m_progressFill->getZOrder() + 1);
++                    fields->m_barNode = node;
++                }
++                bool inLevel = enabled && config::get<"level.deathheatmap.inlevel", bool>(false);
++                if (!fields->m_levelNode && inLevel) {
++                    auto* parent = m_debugDrawNode && m_debugDrawNode->getParent() ? m_debugDrawNode->getParent() : m_objectLayer;
++                    if (parent) {
++                        auto* node = HeatmapDrawNode::create();
++                        node->setID("death-heatmap-level"_spr);
++                        parent->addChild(node, -1);
++                        fields->m_levelNode = node;
++                    }
++                }
++                if (fields->m_barNode) fields->m_barNode->clear();
++                if (fields->m_levelNode) fields->m_levelNode->clear();
++                if (!enabled || s_heatmap.max == 0) return;
++
++                auto base = config::get<"level.deathheatmap.color", gui::Color>(gui::Color(1.f, 0.15f, 0.1f, 0.9f));
++                float max = static_cast<float>(s_heatmap.max);
++
++                if (fields->m_barNode) {
++                    float scaleX = m_progressFill->getScaleX();
++                    float scaleY = m_progressFill->getScaleY();
++                    float left = m_progressFill->getPositionX() - m_progressFill->getAnchorPoint().x * m_progressFill->getContentSize().width * scaleX;
++                    float bottom = m_progressFill->getPositionY() - m_progressFill->getAnchorPoint().y * m_progressHeight * scaleY;
++                    float width = m_progressWidth * scaleX;
++                    float height = m_progressHeight * scaleY;
++                    for (int i = 0; i < BINS; ++i) {
++                        int count = s_heatmap.bins[i];
++                        if (count <= 0) continue;
++                        cocos2d::ccColor4F color = gui::Color(base, base.a * (0.25f + 0.75f * count / max));
++                        float x0 = left + width * i / BINS;
++                        float x1 = left + width * (i + 1) / BINS;
++                        std::array<cocos2d::CCPoint, 4> rect = {
++                            cocos2d::CCPoint{x0, bottom}, cocos2d::CCPoint{x1, bottom},
++                            cocos2d::CCPoint{x1, bottom + height}, cocos2d::CCPoint{x0, bottom + height}
++                        };
++                        fields->m_barNode->drawPolygon(rect.data(), rect.size(), color, 0.f, color);
++                    }
++                }
++
++                if (fields->m_levelNode && inLevel && m_levelLength > 0.f) {
++                    for (int i = 0; i < BINS; ++i) {
++                        int count = s_heatmap.bins[i];
++                        if (count <= 0) continue;
++                        // faint: it's behind the level, not on top of it
++                        cocos2d::ccColor4F color = gui::Color(base, 0.05f + 0.25f * count / max);
++                        float x0 = m_levelLength * i / BINS;
++                        float x1 = m_levelLength * (i + 1) / BINS;
++                        std::array<cocos2d::CCPoint, 4> rect = {
++                            cocos2d::CCPoint{x0, -3000.f}, cocos2d::CCPoint{x1, -3000.f},
++                            cocos2d::CCPoint{x1, 6000.f}, cocos2d::CCPoint{x0, 6000.f}
++                        };
++                        fields->m_levelNode->drawPolygon(rect.data(), rect.size(), color, 0.f, color);
++                    }
++                }
++            }
++
++            bool init(GJGameLevel* level, bool dontCreateObjects) {
++                loadHeatmap(heatmapLevelKey(level), level ? std::string(level->m_levelName) : std::string());
++                return PlayLayer::init(level, dontCreateObjects);
++            }
++
++            void destroyPlayer(PlayerObject* player, GameObject* object) override {
++                bool wasDead = !player || player->m_isDead;
++                PlayLayer::destroyPlayer(player, object);
++                if (wasDead || !player->m_isDead || !heatmapEnabled() || m_isPlatformer || object == m_anticheatSpike) return;
++                if (m_isPracticeMode && !config::get<"level.deathheatmap.practice", bool>(false)) return;
++                if (player == m_player2 && m_player1 && m_player1->m_isDead) return; // one death per attempt
++
++                double percent = std::clamp(utils::getActualProgress(this), 0.0, 100.0);
++                int bin = std::clamp(static_cast<int>(percent / 100.0 * BINS), 0, BINS - 1);
++                s_heatmap.max = std::max(s_heatmap.max, ++s_heatmap.bins[bin]);
++                saveHeatmap();
++                this->markDirty();
++            }
++
++            void postUpdate(float dt) {
++                PlayLayer::postUpdate(dt);
++                auto fields = m_fields.self();
++                bool enabled = heatmapEnabled();
++                if (enabled != fields->m_wasEnabled) {
++                    fields->m_wasEnabled = enabled;
++                    fields->m_dirty = true;
++                }
++                if (fields->m_dirty) this->redrawHeatmap();
++            }
++
++            void onQuit() {
++                PlayLayer::onQuit();
++                s_heatmap = Heatmap{};
++            }
++        };
++
++        class $hack(DeathHeatmap) {
++            static void redrawCurrent() {
++                if (auto* pl = utils::get<PlayLayer>()) DeathHeatmapPLHook::from(pl)->markDirty();
++            }
++
++            void init() override {
++                config::setIfEmpty("level.deathheatmap", false);
++                config::setIfEmpty("level.deathheatmap.inlevel", false);
++                config::setIfEmpty("level.deathheatmap.practice", false);
++                config::setIfEmpty("level.deathheatmap.color", gui::Color(1.f, 0.15f, 0.1f, 0.9f));
++
++                auto tab = gui::MenuTab::find("tab.level");
++                tab->addToggle("level.deathheatmap")
++                   ->setDescription()
++                   ->handleKeybinds()
++                   ->addOptions([](auto options) {
++                       options->addToggle("level.deathheatmap.inlevel")->setDescription()->callback([](bool) { redrawCurrent(); });
++                       options->addToggle("level.deathheatmap.practice")->setDescription();
++                       options->addColorComponent("level.deathheatmap.color", true)->callback([](gui::Color const&) { redrawCurrent(); });
++                       options->addButton("level.deathheatmap.reset")
++                              ->setDescription()
++                              ->callback([] {
++                                  if (!utils::get<PlayLayer>() || s_heatmap.key.empty()) {
++                                      geode::Notification::create(i18n::get_("level.deathheatmap.msg.notinlevel"), geode::NotificationIcon::Warning)->show();
++                                      return;
++                                  }
++                                  std::ranges::fill(s_heatmap.bins, 0);
++                                  s_heatmap.max = 0;
++                                  saveHeatmap();
++                                  redrawCurrent();
++                                  geode::Notification::create(i18n::get_("level.deathheatmap.msg.reset"), geode::NotificationIcon::Success)->show();
++                              });
++                   });
++            }
++
++            [[nodiscard]] const char* getId() const override { return "Death Heatmap"; }
++        };
++
++        REGISTER_HACK(DeathHeatmap)
++    }
++}

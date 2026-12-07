@@ -1,0 +1,199 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 11/34] Level: Section Loop, Start From %, Auto Checkpoints,
+ Disable StartPos
+
+---
+ src/hacks/Level/PracticeTools.cpp | 182 ++++++++++++++++++++++++++++++
+ 1 file changed, 182 insertions(+)
+ create mode 100644 src/hacks/Level/PracticeTools.cpp
+
+diff --git a/src/hacks/Level/PracticeTools.cpp b/src/hacks/Level/PracticeTools.cpp
+new file mode 100644
+index 0000000..ba1ee38
+--- /dev/null
++++ b/src/hacks/Level/PracticeTools.cpp
+@@ -0,0 +1,182 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/input-float.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/PlayLayer.hpp>
++
++namespace eclipse::hacks::Level {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsPracticeTools{
++        {"level.sectionloop", "Section Loop"},
++        {"level.sectionloop.desc", "Restarts the attempt (from your StartPos or checkpoint) when you reach the set percentage, so you can drill one part."},
++        {"level.sectionloop.end", "Loop At"},
++        {"level.sectionloop.end.desc", "The percentage at which the attempt restarts."},
++        {"level.startfrom", "Start From %"},
++        {"level.startfrom.desc", "Starts the level from the last StartPos object at or before the chosen percentage."},
++        {"level.startfrom.percent", "Percentage"},
++        {"level.autocheckpoints", "Auto Checkpoints"},
++        {"level.autocheckpoints.desc", "In practice mode, places a checkpoint automatically every few seconds."},
++        {"level.autocheckpoints.interval", "Interval"},
++        {"level.autocheckpoints.ground", "Only On Ground"},
++        {"level.disablestartpos", "Disable Start Positions"},
++        {"level.disablestartpos.desc", "Ignores all StartPos objects, so levels always start from the beginning."},
++    };
++
++    /// Section Loop: restarts the attempt (from your StartPos/checkpoint) once you reach a set percentage,
++    /// so you can drill one part of a level over and over.
++    class $hack(SectionLoop) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            config::setIfEmpty("level.sectionloop.end", 50.f);
++
++            tab->addToggle("level.sectionloop")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputFloat("level.sectionloop.end", 0.f, 100.f, "%.2f%%")->setDescription();
++               });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Section Loop"; }
++    };
++
++    REGISTER_HACK(SectionLoop)
++
++    /// Start From %: starts the level from the last StartPos object placed at or before the chosen percentage.
++    class $hack(StartFromPercent) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            config::setIfEmpty("level.startfrom.percent", 50.f);
++
++            tab->addToggle("level.startfrom")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputFloat("level.startfrom.percent", 0.f, 100.f, "%.2f%%");
++               });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Start From %"; }
++    };
++
++    REGISTER_HACK(StartFromPercent)
++
++    /// Auto Checkpoints: in practice mode, places a checkpoint automatically every few seconds.
++    class $hack(AutoCheckpoints) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            config::setIfEmpty("level.autocheckpoints.interval", 2.f);
++            config::setIfEmpty("level.autocheckpoints.ground", true);
++
++            tab->addToggle("level.autocheckpoints")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputFloat("level.autocheckpoints.interval", 0.1f, 60.f, "%.1f s");
++                   options->addToggle("level.autocheckpoints.ground");
++               });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Auto Checkpoints"; }
++    };
++
++    REGISTER_HACK(AutoCheckpoints)
++
++    /// Disable Start Positions: ignores every StartPos object, so levels always start from the beginning.
++    class $hack(DisableStartPos) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            tab->addToggle("level.disablestartpos")->setDescription()->handleKeybinds();
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Disable Start Positions"; }
++    };
++
++    REGISTER_HACK(DisableStartPos)
++
++    constexpr int STARTPOS_OBJECT_ID = 31;
++
++    class $modify(PracticeToolsPLHook, PlayLayer) {
++        struct Fields {
++            double m_attemptStartProgress = 0.0;
++            double m_lastAutoCheckpointTime = 0.0;
++        };
++
++        void addObject(GameObject* obj) {
++            if (obj->m_objectID == STARTPOS_OBJECT_ID && config::get<"level.disablestartpos", bool>(false))
++                return;
++            PlayLayer::addObject(obj);
++        }
++
++        void setupHasCompleted() {
++            PlayLayer::setupHasCompleted();
++
++            if (!config::get<"level.startfrom", bool>(false)) return;
++            if (!m_startPosObjects || m_startPosObjects->count() == 0) return;
++
++            auto percent = std::clamp(config::get<"level.startfrom.percent", double>(50.0), 0.0, 100.0);
++            float targetX = static_cast<float>(m_levelLength * percent / 100.0);
++
++            StartPosObject* best = nullptr;
++            for (auto* obj : geode::cocos::CCArrayExt<StartPosObject*>(m_startPosObjects)) {
++                if (obj->getPositionX() > targetX) continue;
++                if (!best || obj->getPositionX() > best->getPositionX())
++                    best = obj;
++            }
++
++            if (best == m_startPosObject) return;
++
++            // switch on the next frame, once the level has fully finished loading
++            // (StartPos objects are kept alive by the level for as long as this PlayLayer exists)
++            StartPosObject* target = best;
++            geode::queueInMainThread([target] {
++                auto* pl = utils::get<PlayLayer>();
++                if (!pl) return;
++                pl->m_activatedCheckpoint = nullptr;
++                pl->switchToStartPosObject(target);
++            });
++        }
++
++        void resetLevel() {
++            PlayLayer::resetLevel();
++            auto fields = m_fields.self();
++            fields->m_attemptStartProgress = utils::getActualProgress(this);
++            fields->m_lastAutoCheckpointTime = m_gameState.m_levelTime;
++        }
++
++        void postUpdate(float dt) {
++            PlayLayer::postUpdate(dt);
++
++            if (m_hasCompletedLevel || m_isPaused || !m_player1 || m_player1->m_isDead) return;
++            auto fields = m_fields.self();
++
++            // Section Loop
++            if (config::get<"level.sectionloop", bool>(false) && !m_isPlatformer) {
++                auto end = config::get<"level.sectionloop.end", double>(50.0);
++                if (fields->m_attemptStartProgress < end && utils::getActualProgress(this) >= end) {
++                    this->resetLevel();
++                    return;
++                }
++            }
++
++            // Auto Checkpoints
++            if (config::get<"level.autocheckpoints", bool>(false) && m_isPracticeMode) {
++                auto interval = config::get<"level.autocheckpoints.interval", double>(2.0);
++                double levelTime = m_gameState.m_levelTime;
++
++                // level time went backwards: we respawned at a checkpoint
++                if (levelTime < fields->m_lastAutoCheckpointTime)
++                    fields->m_lastAutoCheckpointTime = levelTime;
++
++                bool groundOnly = config::get<"level.autocheckpoints.ground", bool>(true);
++                if (levelTime - fields->m_lastAutoCheckpointTime >= interval && (!groundOnly || m_player1->m_isOnGround)) {
++                    this->markCheckpoint();
++                    fields->m_lastAutoCheckpointTime = levelTime;
++                }
++            }
++        }
++    };
++}

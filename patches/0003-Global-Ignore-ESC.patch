@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:29 +0200
+Subject: [PATCH 03/34] Global: Ignore ESC
+
+---
+ src/hacks/Global/IgnoreEscape.cpp | 61 +++++++++++++++++++++++++++++++
+ 1 file changed, 61 insertions(+)
+ create mode 100644 src/hacks/Global/IgnoreEscape.cpp
+
+diff --git a/src/hacks/Global/IgnoreEscape.cpp b/src/hacks/Global/IgnoreEscape.cpp
+new file mode 100644
+index 0000000..13a796b
+--- /dev/null
++++ b/src/hacks/Global/IgnoreEscape.cpp
+@@ -0,0 +1,61 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/CCKeypadDispatcher.hpp>
++#include <Geode/utils/Keyboard.hpp>
++
++namespace eclipse::hacks::Global {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsIgnoreEscape{
++        {"global.ignoreesc", "Ignore ESC"},
++        {"global.ignoreesc.desc", "Pressing Escape while playing a level does nothing (it still works in the pause menu and on the end screen)."},
++    };
++
++    class $hack(IgnoreEscape) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.global");
++            tab->addToggle("global.ignoreesc")->setDescription()->handleKeybinds();
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Ignore ESC"; }
++    };
++
++    REGISTER_HACK(IgnoreEscape)
++
++    /// @brief Whether the Escape key should be swallowed right now.
++    /// Only blocks while actively playing a level, so ESC still works in menus,
++    /// in the pause menu (to resume/quit) and on the end screen.
++    static bool shouldBlockEscape() {
++        if (!config::get<"global.ignoreesc", bool>(false)) return false;
++        if (gui::Engine::get().isToggled()) return false;
++
++        auto* pl = utils::get<PlayLayer>();
++        if (!pl) return false;
++
++        return !pl->m_isPaused && !pl->m_hasCompletedLevel;
++    }
++
++    // GD pauses through the keypad "back" message (sent for Escape on desktop and the back button on Android)
++    class $modify(IgnoreEscapeKDHook, cocos2d::CCKeypadDispatcher) {
++        ADD_HOOKS_DELEGATE("global.ignoreesc")
++
++        bool dispatchKeypadMSG(cocos2d::ccKeypadMSGType type) {
++            if (type == cocos2d::kTypeBackClicked && shouldBlockEscape())
++                return false;
++            return CCKeypadDispatcher::dispatchKeypadMSG(type);
++        }
++    };
++
++    // also swallow the raw keyboard event, so nothing else reacts to Escape mid-level
++    $execute {
++        using namespace geode::prelude;
++        KeyboardInputEvent().listen([](KeyboardInputData& event) {
++            if (event.key != KEY_Escape) return ListenerResult::Propagate;
++            if (!shouldBlockEscape()) return ListenerResult::Propagate;
++            return ListenerResult::Stop;
++        }).leak();
++    }
++}

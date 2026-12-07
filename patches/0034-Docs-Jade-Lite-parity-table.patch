@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 34/34] Docs: Jade Lite parity table
+
+---
+ JADE-LITE-PARITY.md | 205 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 205 insertions(+)
+ create mode 100644 JADE-LITE-PARITY.md
+
+diff --git a/JADE-LITE-PARITY.md b/JADE-LITE-PARITY.md
+new file mode 100644
+index 0000000..a89cc84
+--- /dev/null
++++ b/JADE-LITE-PARITY.md
+@@ -0,0 +1,205 @@
++# Jade Lite → Eclipse feature parity
++
++Every feature in the Jade Lite menu, mapped to Eclipse. **New** = added by eclipse-jade. Jade's own menu settings (Search, Interface Scale, Transparent Menu, Animations, Presets, Theme, Rules, Info, More) are left out because Eclipse has its own menu/interface tab.
++
++## Display / Speedhack
++| Jade Lite | Eclipse |
++|---|---|
++| Unlock FPS | FPS Bypass (existing) |
++| Physics TPS | Physics Bypass (existing) |
++| Frame Extrapolation | Not added (needs render interpolation between physics ticks) |
++| VSync | Vertical Sync (existing) |
++| Window Mode | GD 2.2 has Borderless built in (Graphics settings) |
++| Speedhack | Speedhack (existing) |
++| Audio Pitch | Pitch Shift / Audio Speed (existing) |
++
++## Bypass
++| Jade Lite | Eclipse |
++|---|---|
++| Verify Hack | Verify Bypass (existing) |
++| Zoom Bypass | **New** – Creator › Zoom Bypass |
++| Bypass Slider Limit | Slider Limit (existing) |
++| Object Limit Bypass | Not added (needs a binary patch I couldn't check against 2.2091) |
++| Custom Object Bypass | Custom Object Bypass (existing) |
++| Text Length Bypass | Character Limit Bypass (existing) |
++| Unlock Icons / Shops / Vaults | Existing |
++| Keymaster | Covered by Unlock Vaults (existing) |
++
++## Global
++| Jade Lite | Eclipse |
++|---|---|
++| Click Between Frames / Steps, Click On Steps | Existing |
++| Auto Safe Mode, Safe Mode, Safe Mode Popup | Existing |
++| Random Seed | Existing |
++| Hide Pause Menu | Existing |
++| Ignore ESC | **New** – Global › Ignore ESC |
++| Auto Update | **New** – Global › Auto Update (Windows; installs newer `build-N` releases from the eclipse-jade GitHub repo, used after a restart; needs the repo to be public) |
++| Hide Cursor | GD hides the cursor in levels by default (Show Cursor option) |
++| Pause Countdown | Existing |
++| Lock Cursor | Existing |
++| No Transition | Transition Speed (existing) |
++| Lock Delta | **New** – Global › Lock Delta (counts as cheat) |
++| Main Menu Gameplay | Menu Gameplay (existing) |
++| Transparent Backgrounds | Transparent Lists (existing) |
++| Custom Background | **New** – Global › Custom Background (image or animated GIF, fills every menu) |
++| Free Window Resize | **New** – Global › Free Window Resize (Windows) |
++| Compact Lists | Compact Editor Levels / Compact Profile Comments (existing) |
++| Audio Load To Memory | Not added (needs an FMOD-level hook) |
++| Auto Song Download | Existing |
++
++## Practice
++| Jade Lite | Eclipse |
++|---|---|
++| StartPos Switcher, Smart StartPos | Existing |
++| Auto StartPos / Start From % | **New** – Level › Start From % (uses the nearest StartPos at/before the %) |
++| Section Loop | **New** – Level › Section Loop |
++| Last Death Replay | **New** – Level › Attempt Replays (records every normal-mode attempt as movement + clicks and replays it in-game; Auto Delete keeps only attempts past a set % and the best N per level; Race Ghost follows your best or a pinned attempt, also while watching another one; replays can be exported and imported) |
++| (extra) Death heatmap | **New** – Level › Death Heatmap (counts deaths per 0.5% of each level, colors the progress bar and optionally the level) |
++| Frame Stepper | Existing |
++| Pathfinder | Not added (an automated level solver; a project of its own) |
++| Practice Music | Practice Music Sync (existing) |
++| Auto Practice | Auto Practice Mode (existing) |
++| Practice Bug Fix | Practice Fix (existing) |
++| Stop Triggers on Death | Existing |
++| Respawn Time / Instant Respawn | Respawn Delay (existing; 0 = instant) |
++| Noclip at % | **New** – Player › Noclip › Noclip At % |
++| Kill Player | **New** – Player › Kill Player (button + keybind) |
++| Song Swap / Song Changer | Not added (Jukebox / Music Customizer cover this) |
++| Auto Deafen | **New** – Level › Auto Deafen (Windows; percentage saved per level, 0% = off by default; never triggers from a StartPos) |
++| No Music Fade | No Music Fade Out (existing) |
++| Auto Checkpoints | **New** – Level › Auto Checkpoints |
++| Disable Start Positions | **New** – Level › Disable Start Positions |
++| (extra) Place StartPos in any level | **New** – Level › Custom StartPos (place/remove with buttons or keybinds; works with StartPos Switcher, Start From % and respawning; saved per level; export/import to share a setup) |
++| Freeze Attempts | Existing |
++| Practice Coins | Existing |
++
++## Visual
++| Jade Lite | Eclipse |
++|---|---|
++| Show Hitboxes, Hitboxes on Death, Hitbox Trail | Existing |
++| Hit Borders | Not added (unclear what it does in Jade) |
++| Show Trajectory | Existing |
++| Show Touches | Show Taps (existing) |
++| Jump Markers | **New** – Level › Jump Markers |
++| Layout Mode | Existing |
++| Attempt Ghosts | **New** – Level › Attempt Ghosts |
++| Hide Ground | **New** – Level › Hide Ground |
++| No Shake | **New** – Level › No Shake (No End Shake already existed) |
++| No Mirror, Instant Mirror | Existing |
++| No Camera Effects | **New** – Level › No Camera Effects (zoom, offset, static and rotate camera triggers, each can be turned off) |
++| No Pulse | **New** – Level › No Pulse |
++| No Portal Lightning | Existing |
++| No Orb Rings | **New** – Level › No Orb Rings |
++| No Death Effect | Existing |
++| No Respawn Blink | No Respawn Flash (existing) |
++| Accurate Percentage | Existing |
++| (Mega Hack) Noclip / StartPos info on the end screen | **New** – Level › End Screen Info (noclip deaths/accuracy, start %, and the completing attempt's jumps and time; plus Level › Hide Completion Text to hide the "Good Job!" message) |
++| Hide Attempts | **New** – Level › Hide Attempts |
++| Hide Testmode | Always on in Eclipse's label module |
++| Smooth Particles | Not added (unclear what it does in Jade) |
++| No Platformer Squish | No Platformer Jump Anim (existing) |
++| Hide New Best | **New** – Level › Hide New Best |
++| Gravity Arrow | **New** – Level › Gravity Arrow |
++| Coin Tracers | **New** – Level › Coin Tracers |
++| Hide Complete Effects | Hide Level Complete VFX (existing) |
++| Hide Endscreen | **New** – Level › Hide Endscreen |
++| Hide Progress Bar | **New** – Level › Hide Progress Bar |
++| Hide Middle Ground | **New** – Level › Hide Middle Ground |
++| Hide Background | **New** – Level › Hide Background |
++| Hide Pause Button | **New** – Level › Hide Pause Button |
++| Hide Practice Buttons | **New** – Level › Hide Practice Buttons |
++| Shadow Mode | **New** – Level › Shadow Mode (black blocks and spikes on a plain background; "Hide Decorations" and "Black Icon" options) |
++
++## Labels
++| Jade Lite | Eclipse |
++|---|---|
++| Status Labels, FPS, CPS, Percentage, Attempts, Best Run, Run From, Noclip Accuracy, Noclip Deaths, Level Time, Clock, Cheat Indicator | Existing label system / presets |
++| Jumps | **New** preset + `attemptJumps` / `sessionJumps` variables |
++| Deaths | **New** preset + `sessionDeaths` variable |
++| Level Name | **New** preset |
++| Session Time | **New** preset + `sessionTime` variable |
++| Noclip Tracker | **New** – Player › Noclip Tracker (marks each spot where noclip saved you, with a count; `noclipSpots`, `noclipHits`, `noclipWorst` variables) |
++| Splits | **New** – Labels › Splits + "Splits" preset (best time and best % per section, saved per level) |
++| Input Display | **New** – Labels › Input Display |
++
++## Creator
++| Jade Lite | Eclipse |
++|---|---|
++| Hide Editor UI | Hide UI (existing) |
++| Free Scroll | Existing |
++| Place Over | Not added (needs a binary patch I couldn't check against 2.2091) |
++| Editor Percentage | Labels with "Show in Editor" (existing) |
++| Level Edit | Existing |
++| Editor Auto Backup | **New** – Creator › Editor Auto Backup |
++| Copy Hack | Level Copy Bypass (existing) |
++| Default Song Bypass | Existing |
++| Online Levels Search | Not added (unclear what it does in Jade) |
++| StartPos Manager | Level › Custom StartPos covers placing/removing StartPos in any level |
++| Playtest Without StartPos | **New** – Creator › Playtest Without StartPos |
++
++## Player
++| Jade Lite | Eclipse |
++|---|---|
++| Noclip | Existing |
++| Click Sounds | **New** – Player › Click Sounds |
++| Custom Death Sound | **New** – Player › Custom Death Sound |
++| Auto Clicker | Existing |
++| Freeze Player | **New** – Player › Freeze Player |
++| Jump Hack, Force Platformer, No Spider Dash | Existing |
++| No Spikes | **New** – Player › No Spikes |
++| No Solids | All Passable (existing) |
++| Flip Gravity | **New** – Player › Flip Gravity (button + keybind) |
++| Auto Kill | Existing |
++| Mirror Inputs | **New** – Player › Mirror Inputs |
++| Swap Player Input | **New** – Player › Swap Player Input |
++| Inverse Input | **New** – Player › Inverse Input |
++| Swift Clicks | Swift Click (existing) |
++| Extra Clicks | **New** – Player › Extra Clicks |
++| Hide Player, No Robot Fire, No Vehicle Particles | Existing |
++| No Rotation | **New** – Player › No Rotation |
++| Wave Trail, Solid Wave Trail, No Trail, Always Trail | Existing |
++| Everything Hurts | **New** – Player › Everything Hurts |
++| Mute Sound Effects | Mute Level SFX (existing) |
++
++## Utility / Replay / Keybinds
++| Jade Lite | Eclipse |
++|---|---|
++| Full Numbers | No Short Numbers (existing) |
++| Discord Status | Discord RPC (existing) |
++| Save Backups | **New** – Global › Save Backups |
++| Instant Complete | Existing |
++| Restart Level, Uncomplete Level, GD Settings | Shortcuts (existing) |
++| Screenshot | **New** – Shortcuts › Screenshot |
++| Restart Game | **New** – Shortcuts › Restart Game |
++| Resources | **New** – Shortcuts › Open Resources Folder |
++| AppData | Shortcuts › Save Folder (existing) |
++| Reload Config | Covered by config profiles (existing) |
++| Record / Play / Save / Load / New / Delete / Open Folder | Replay Bot (existing) |
++| Render | Internal Recorder (existing) |
++| Continue Recording | **New** – Bot › Continue Recording (plays the macro up to a frame, then records from there) |
++| Macro Converter | Not added (needs specs for each macro format) |
++| Open Menu, Frame Pause, Step Forward, Add Keybind | Existing |
++| Step Back | **New** – Player › Step Back (practice mode + Frame Stepper; keeps a checkpoint per frame in a ring buffer) |
++
++## Optimize
++| Jade Lite | Eclipse |
++|---|---|
++| Potato Mode | **New** – Global › Potato Mode |
++| Render Scale | Not added |
++| Low Detail / Auto Low Detail | Auto LDM (existing) |
++| No Particles, No Glow, No Shaders | Existing |
++| Skip Visual Triggers | Not added (skipping triggers can break levels) |
++| Particle Rate | **New** – Global › Particle Rate |
++| Fast Save | Not added |
++| Lag Spike Guard | **New** – Global › Lag Spike Guard (counts as cheat) |
++| Unfocused FPS | **New** – Global › Unfocused FPS (Windows) |
++| Smooth Frame Pacing | Not added (unclear what it does in Jade) |
++| Fast Level Load | Not added |
++| Large Audio Buffer | Not added (FMOD must be configured before GD initializes it) |
++| Thread Priority | **New** – Global › Thread Priority (Windows) |
++| Discrete GPU | Not added (the export only works from the game .exe, not a mod DLL) |
++| Frame Times | **New** – "Frame Time" label preset + `frameTime` variable |
++| Low FPS Pause | **New** – Global › Low FPS Pause |
++
++## Translations
++New strings are compiled in as English fallbacks (`src/modules/i18n/builtin-strings.cpp`), so the menu shows proper names before the translations repo is updated. `translations-en_US-additions.json` has the same strings to merge into `en_US.lang.json` in the translations repo.

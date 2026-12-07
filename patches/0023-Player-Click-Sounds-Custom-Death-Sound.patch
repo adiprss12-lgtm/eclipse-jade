@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 23/34] Player: Click Sounds, Custom Death Sound
+
+---
+ src/hacks/Player/ClickSounds.cpp | 186 +++++++++++++++++++++++++++++++
+ 1 file changed, 186 insertions(+)
+ create mode 100644 src/hacks/Player/ClickSounds.cpp
+
+diff --git a/src/hacks/Player/ClickSounds.cpp b/src/hacks/Player/ClickSounds.cpp
+new file mode 100644
+index 0000000..ae89c7c
+--- /dev/null
++++ b/src/hacks/Player/ClickSounds.cpp
+@@ -0,0 +1,186 @@
++#include <asp/fs/fs.hpp>
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/button.hpp>
++#include <modules/gui/components/input-float.hpp>
++#include <modules/gui/components/input-text.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/FMODAudioEngine.hpp>
++#include <Geode/modify/GJBaseGameLayer.hpp>
++
++#include <cctype>
++
++namespace eclipse::hacks::Player {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsClickSounds{
++        {"player.clicksounds", "Click Sounds"},
++        {"player.clicksounds.desc", "Plays a sound when you press/release. Pick a folder with \"clicks\" and \"releases\" subfolders (or just audio files)."},
++        {"player.clicksounds.folder", "Clicks Folder"},
++        {"player.clicksounds.pick", "Choose Folder"},
++        {"player.clicksounds.volume", "Volume"},
++        {"player.clicksounds.releases", "Play Release Sounds"},
++        {"player.customdeathsound", "Custom Death Sound"},
++        {"player.customdeathsound.desc", "Replaces the death sound with an audio file of your choice."},
++        {"player.customdeathsound.path", "Sound File"},
++        {"player.customdeathsound.pick", "Choose File"},
++    };
++
++    static bool isAudioFile(std::string_view name) {
++        auto lower = std::string(name);
++        std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return std::tolower(c); });
++        return lower.ends_with(".ogg") || lower.ends_with(".mp3") || lower.ends_with(".wav") || lower.ends_with(".flac");
++    }
++
++    static std::vector<std::string> listAudioFiles(asp::fs::Path const& dir) {
++        std::vector<std::string> result;
++        if (!dir.exists()) return result;
++
++        auto iter = asp::fs::iterDir(dir);
++        if (!iter) return result;
++
++        while (auto entry = iter.unwrap().next()) {
++            auto& itemRes = entry.value();
++            if (!itemRes) continue;
++            auto& item = itemRes.unwrap();
++            if (!item.isFile()) continue;
++            auto name = item.path.filename();
++            if (!name || !isAudioFile(name->view())) continue;
++            result.emplace_back(std::string(item.path.view()));
++        }
++        return result;
++    }
++
++    /// Click sounds pack: "<folder>/clicks" and "<folder>/releases" (any .ogg/.mp3/.wav files).
++    /// If there are no subfolders, the audio files directly in "<folder>" are used as click sounds.
++    struct ClickPack {
++        std::string folder;
++        std::vector<std::string> clicks;
++        std::vector<std::string> releases;
++
++        void refresh(std::string const& path) {
++            if (path == folder) return;
++            folder = path;
++            clicks.clear();
++            releases.clear();
++            if (path.empty()) return;
++
++            asp::fs::Path root(path);
++            clicks = listAudioFiles(root / "clicks");
++            releases = listAudioFiles(root / "releases");
++            if (clicks.empty()) clicks = listAudioFiles(root);
++        }
++
++        static std::string const* pick(std::vector<std::string> const& list) {
++            if (list.empty()) return nullptr;
++            auto index = utils::random(static_cast<size_t>(0), list.size() - 1);
++            return &list[index];
++        }
++    };
++
++    static ClickPack s_clickPack;
++
++    /// Click Sounds: plays a sound every time you press/release a button in a level.
++    class $hack(ClickSounds) {
++        static void pickFolder() {
++            geode::async::spawn(
++                geode::utils::file::pick(geode::utils::file::PickMode::OpenFolder, {geode::Mod::get()->getSaveDir(), {}}),
++                [](geode::Result<std::optional<asp::fs::Path>> res) {
++                    auto path = std::move(res).unwrapOrDefault().value_or("");
++                    if (path.empty() || !path.exists()) return;
++                    config::set<std::string>("player.clicksounds.folder", std::string(path.view()));
++                }
++            );
++        }
++
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.player");
++            config::setIfEmpty<std::string>("player.clicksounds.folder", "");
++            config::setIfEmpty("player.clicksounds.volume", 1.f);
++            config::setIfEmpty("player.clicksounds.releases", true);
++
++            tab->addToggle("player.clicksounds")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputText("player.clicksounds.folder");
++                   options->addButton("player.clicksounds.pick")->callback(pickFolder);
++                   options->addInputFloat("player.clicksounds.volume", 0.f, 2.f, "%.2f");
++                   options->addToggle("player.clicksounds.releases");
++               });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Click Sounds"; }
++    };
++
++    REGISTER_HACK(ClickSounds)
++
++    class $modify(ClickSoundsGJBGLHook, GJBaseGameLayer) {
++        ADD_HOOKS_DELEGATE("player.clicksounds")
++
++        void handleButton(bool down, int button, bool isPlayer1) {
++            GJBaseGameLayer::handleButton(down, button, isPlayer1);
++
++            if (!down && !config::get<"player.clicksounds.releases", bool>(true)) return;
++
++            s_clickPack.refresh(config::get<std::string>("player.clicksounds.folder", ""));
++            auto const* sound = ClickPack::pick(down ? s_clickPack.clicks : s_clickPack.releases);
++            if (!sound) return;
++
++            auto volume = static_cast<float>(config::get<"player.clicksounds.volume", double>(1.0));
++            utils::get<FMODAudioEngine>()->playEffect(*sound, 1.f, 0.f, volume);
++        }
++    };
++
++    /// Custom Death Sound: replaces the default death sound (explode_11.ogg) with your own file.
++    class $hack(CustomDeathSound) {
++        static void pickFile() {
++            geode::utils::file::FilePickOptions::Filter filter;
++            filter.description = "Audio (*.ogg, *.mp3, *.wav)";
++            filter.files.insert("*.ogg");
++            filter.files.insert("*.mp3");
++            filter.files.insert("*.wav");
++
++            geode::async::spawn(
++                geode::utils::file::pick(geode::utils::file::PickMode::OpenFile, {geode::Mod::get()->getSaveDir(), {filter}}),
++                [](geode::Result<std::optional<asp::fs::Path>> res) {
++                    auto path = std::move(res).unwrapOrDefault().value_or("");
++                    if (path.empty() || !path.exists()) return;
++                    config::set<std::string>("player.customdeathsound.path", std::string(path.view()));
++                }
++            );
++        }
++
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.player");
++            config::setIfEmpty<std::string>("player.customdeathsound.path", "");
++
++            tab->addToggle("player.customdeathsound")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputText("player.customdeathsound.path");
++                   options->addButton("player.customdeathsound.pick")->callback(pickFile);
++               });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Custom Death Sound"; }
++    };
++
++    REGISTER_HACK(CustomDeathSound)
++
++    class $modify(CustomDeathSoundFMODHook, FMODAudioEngine) {
++        ADD_HOOKS_DELEGATE("player.customdeathsound")
++
++        int playEffect(std::string path, float speed, float p2, float volume) {
++            if (path == "explode_11.ogg") {
++                auto custom = config::get<std::string>("player.customdeathsound.path", "");
++                if (!custom.empty() && asp::fs::Path(custom).exists())
++                    return FMODAudioEngine::playEffect(std::move(custom), speed, p2, volume);
++            }
++            return FMODAudioEngine::playEffect(std::move(path), speed, p2, volume);
++        }
++    };
++}

@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:33:47 +0200
+Subject: [PATCH 30/34] Player: Noclip Tracker
+
+---
+ src/hacks/Player/NoclipTracker.cpp | 200 +++++++++++++++++++++++++++++
+ 1 file changed, 200 insertions(+)
+ create mode 100644 src/hacks/Player/NoclipTracker.cpp
+
+diff --git a/src/hacks/Player/NoclipTracker.cpp b/src/hacks/Player/NoclipTracker.cpp
+new file mode 100644
+index 0000000..a6b0636
+--- /dev/null
++++ b/src/hacks/Player/NoclipTracker.cpp
+@@ -0,0 +1,200 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/color.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/button.hpp>
++#include <modules/gui/components/color.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++#include <modules/labels/variables.hpp>
++
++#include <Geode/modify/PlayLayer.hpp>
++
++namespace eclipse::hacks::Player {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsNoclipTracker{
++        {"player.nocliptracker", "Noclip Tracker"},
++        {"player.nocliptracker.desc", "While Noclip is on, marks every spot where you would have died, with how many times it happened since you opened the level, so you can see the hard parts. Label variables: noclipSpots, noclipHits, noclipWorst."},
++        {"player.nocliptracker.markers", "Show Markers"},
++        {"player.nocliptracker.markers.desc", "Draws a cross and a counter at each spot in the level."},
++        {"player.nocliptracker.color", "Marker Color"},
++        {"player.nocliptracker.clear", "Clear Spots"},
++        {"player.nocliptracker.clear.desc", "Forgets the spots marked in the current level."},
++    };
++
++    /// Noclip Tracker: records the places where noclip saved you and how often.
++    namespace noclip_tracker {
++        constexpr float SPOT_RADIUS = 30.f;   // hits closer than this count as the same spot
++        constexpr uint32_t MERGE_TICKS = 3;   // touching a hazard for several ticks in a row is one hit
++
++        struct Spot {
++            float x = 0.f, y = 0.f;
++            int count = 0;
++        };
++
++        static bool trackerEnabled() { return config::get<"player.nocliptracker", bool>(false); }
++
++        /// Draw node that is never culled (GD's CCDrawNode skips drawing outside its "area" otherwise).
++        class NoclipTrackerDrawNode : public cocos2d::CCDrawNode {
++        public:
++            static NoclipTrackerDrawNode* create() {
++                auto ret = new NoclipTrackerDrawNode();
++                if (ret->init()) {
++                    ret->autorelease();
++                    ret->m_bUseArea = false;
++                    return ret;
++                }
++                delete ret;
++                return nullptr;
++            }
++        };
++
++        class $modify(NoclipTrackerPLHook, PlayLayer) {
++            struct Fields {
++                std::vector<Spot> m_spots;
++                int m_attemptHits = 0;
++                int64_t m_lastHitTick[2] = {-100, -100};
++                geode::Ref<cocos2d::CCNode> m_markers;
++                bool m_markersDirty = true;
++            };
++
++            static NoclipTrackerPLHook* from(PlayLayer* pl) { return static_cast<NoclipTrackerPLHook*>(pl); }
++
++            void clearSpots() {
++                auto fields = m_fields.self();
++                fields->m_spots.clear();
++                fields->m_attemptHits = 0;
++                fields->m_markersDirty = true;
++            }
++
++            void recordHit(PlayerObject* player) {
++                auto fields = m_fields.self();
++                int which = player == m_player2 ? 1 : 0;
++                int64_t tick = m_gameState.m_currentProgress;
++                bool continuing = tick >= fields->m_lastHitTick[which] && tick - fields->m_lastHitTick[which] <= MERGE_TICKS;
++                fields->m_lastHitTick[which] = tick;
++                if (continuing) return;
++
++                ++fields->m_attemptHits;
++                auto pos = player->getPosition();
++                for (auto& spot : fields->m_spots) {
++                    if (std::abs(spot.x - pos.x) < SPOT_RADIUS && std::abs(spot.y - pos.y) < SPOT_RADIUS) {
++                        ++spot.count;
++                        fields->m_markersDirty = true;
++                        return;
++                    }
++                }
++                fields->m_spots.push_back({pos.x, pos.y, 1});
++                fields->m_markersDirty = true;
++            }
++
++            void rebuildMarkers() {
++                auto fields = m_fields.self();
++                fields->m_markersDirty = false;
++
++                bool show = trackerEnabled() && config::get<"player.nocliptracker.markers", bool>(true);
++                if (!fields->m_markers) {
++                    if (!show || fields->m_spots.empty()) return;
++                    auto* parent = m_debugDrawNode && m_debugDrawNode->getParent() ? m_debugDrawNode->getParent() : m_objectLayer;
++                    if (!parent) return;
++                    auto* node = cocos2d::CCNode::create();
++                    node->setID("noclip-tracker"_spr);
++                    parent->addChild(node, 9997);
++                    fields->m_markers = node;
++                }
++
++                auto* markers = fields->m_markers.data();
++                markers->removeAllChildren();
++                markers->setVisible(show);
++                if (!show || fields->m_spots.empty()) return;
++
++                auto* draw = NoclipTrackerDrawNode::create();
++                markers->addChild(draw);
++                cocos2d::ccColor4F color = config::get<"player.nocliptracker.color", gui::Color>(gui::Color(1.f, 0.2f, 0.2f, 0.85f));
++                for (auto const& spot : fields->m_spots) {
++                    // more hits: a bigger cross
++                    float size = 5.f + std::min(static_cast<float>(spot.count), 10.f);
++                    draw->drawSegment({spot.x - size, spot.y - size}, {spot.x + size, spot.y + size}, 1.5f, color);
++                    draw->drawSegment({spot.x - size, spot.y + size}, {spot.x + size, spot.y - size}, 1.5f, color);
++
++                    auto* label = cocos2d::CCLabelBMFont::create(fmt::format("x{}", spot.count).c_str(), "bigFont.fnt");
++                    label->setScale(0.35f);
++                    label->setPosition({spot.x, spot.y + size + 8.f});
++                    label->setColor({
++                        static_cast<GLubyte>(color.r * 255.f), static_cast<GLubyte>(color.g * 255.f), static_cast<GLubyte>(color.b * 255.f)
++                    });
++                    label->setOpacity(static_cast<GLubyte>(color.a * 255.f));
++                    markers->addChild(label);
++                }
++            }
++
++            void publish() {
++                auto fields = m_fields.self();
++                auto& vars = labels::VariableManager::get();
++                std::string worst;
++                Spot const* top = nullptr;
++                for (auto const& spot : fields->m_spots) {
++                    if (!top || spot.count > top->count) top = &spot;
++                }
++                if (top) {
++                    double percent = m_levelLength > 0.f ? std::clamp(top->x / m_levelLength * 100.0, 0.0, 100.0) : 0.0;
++                    worst = fmt::format("{:.1f}% (x{})", percent, top->count);
++                }
++                vars.setVariable("noclipSpots", rift::Value::from(static_cast<int64_t>(fields->m_spots.size())));
++                vars.setVariable("noclipHits", rift::Value::from(static_cast<int64_t>(fields->m_attemptHits)));
++                vars.setVariable("noclipWorst", rift::Value::from(worst));
++            }
++
++            void destroyPlayer(PlayerObject* player, GameObject* object) override {
++                bool track = trackerEnabled() && player && !player->m_isDead && object != m_anticheatSpike
++                          && config::get<bool>("player.noclip", false);
++                PlayLayer::destroyPlayer(player, object);
++                // still alive: noclip saved us here
++                if (track && !player->m_isDead) this->recordHit(player);
++            }
++
++            void resetLevel() {
++                PlayLayer::resetLevel();
++                auto fields = m_fields.self();
++                fields->m_attemptHits = 0;
++                fields->m_lastHitTick[0] = fields->m_lastHitTick[1] = -100;
++            }
++
++            void postUpdate(float dt) {
++                PlayLayer::postUpdate(dt);
++                auto fields = m_fields.self();
++                bool show = trackerEnabled() && config::get<"player.nocliptracker.markers", bool>(true);
++                if (fields->m_markers && fields->m_markers->isVisible() != show) fields->m_markersDirty = true;
++                if (fields->m_markersDirty) this->rebuildMarkers();
++                if (trackerEnabled()) this->publish();
++            }
++        };
++
++        class $hack(NoclipTracker) {
++            void init() override {
++                config::setIfEmpty("player.nocliptracker", false);
++                config::setIfEmpty("player.nocliptracker.markers", true);
++                config::setIfEmpty("player.nocliptracker.color", gui::Color(1.f, 0.2f, 0.2f, 0.85f));
++
++                auto tab = gui::MenuTab::find("tab.player");
++                tab->addToggle("player.nocliptracker")
++                   ->setDescription()
++                   ->handleKeybinds()
++                   ->addOptions([](auto options) {
++                       options->addToggle("player.nocliptracker.markers")->setDescription();
++                       options->addColorComponent("player.nocliptracker.color", true);
++                       options->addButton("player.nocliptracker.clear")
++                              ->setDescription()
++                              ->handleKeybinds()
++                              ->callback([] {
++                                  if (auto* pl = utils::get<PlayLayer>()) NoclipTrackerPLHook::from(pl)->clearSpots();
++                              });
++                   });
++            }
++
++            [[nodiscard]] const char* getId() const override { return "Noclip Tracker"; }
++        };
++
++        REGISTER_HACK(NoclipTracker)
++    }
++}

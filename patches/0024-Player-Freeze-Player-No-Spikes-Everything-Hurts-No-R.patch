@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 24/34] Player: Freeze Player, No Spikes, Everything Hurts, No
+ Rotation
+
+---
+ src/hacks/Player/MovementMods.cpp | 127 ++++++++++++++++++++++++++++++
+ 1 file changed, 127 insertions(+)
+ create mode 100644 src/hacks/Player/MovementMods.cpp
+
+diff --git a/src/hacks/Player/MovementMods.cpp b/src/hacks/Player/MovementMods.cpp
+new file mode 100644
+index 0000000..199eeb4
+--- /dev/null
++++ b/src/hacks/Player/MovementMods.cpp
+@@ -0,0 +1,127 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/GJBaseGameLayer.hpp>
++#include <Geode/modify/PlayerObject.hpp>
++#include <Geode/modify/PlayLayer.hpp>
++
++namespace eclipse::hacks::Player {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsMovementMods{
++        {"player.freeze", "Freeze Player"},
++        {"player.freeze.desc", "The player stops moving while the level keeps running."},
++        {"player.nospikes", "No Spikes"},
++        {"player.nospikes.desc", "Spikes, saws and other hazards can't kill you. Crashing into blocks still does."},
++        {"player.norotation", "No Rotation"},
++        {"player.norotation.desc", "Keeps your icon upright instead of spinning."},
++        {"player.everythinghurts", "Everything Hurts"},
++        {"player.everythinghurts.desc", "Touching any block or slope kills you."},
++    };
++
++    /// Freeze Player: the player stops moving (the level keeps running).
++    class $hack(FreezePlayer) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.player");
++            tab->addToggle("player.freeze")->markCheat()->setDescription()->handleKeybinds();
++        }
++
++        [[nodiscard]] bool isCheating() const override { return config::get<"player.freeze", bool>(false); }
++        [[nodiscard]] const char* getId() const override { return "Freeze Player"; }
++    };
++
++    /// No Spikes: hazards (spikes, saws, etc.) can't kill you, but crashing into blocks still does.
++    class $hack(NoSpikes) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.player");
++            tab->addToggle("player.nospikes")->markCheat()->setDescription()->handleKeybinds();
++        }
++
++        [[nodiscard]] bool isCheating() const override { return config::get<"player.nospikes", bool>(false); }
++        [[nodiscard]] const char* getId() const override { return "No Spikes"; }
++    };
++
++    /// No Rotation: keeps the player icon upright.
++    class $hack(NoRotation) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.player");
++            tab->addToggle("player.norotation")->markCheat()->setDescription()->handleKeybinds();
++        }
++
++        [[nodiscard]] bool isCheating() const override { return config::get<"player.norotation", bool>(false); }
++        [[nodiscard]] const char* getId() const override { return "No Rotation"; }
++    };
++
++    /// Everything Hurts: touching any solid block or slope kills you.
++    class $hack(EverythingHurts) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.player");
++            tab->addToggle("player.everythinghurts")->setDescription()->handleKeybinds();
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Everything Hurts"; }
++    };
++
++    REGISTER_HACK(FreezePlayer)
++    REGISTER_HACK(NoSpikes)
++    REGISTER_HACK(NoRotation)
++    REGISTER_HACK(EverythingHurts)
++
++    class $modify(FreezePlayerPOHook, PlayerObject) {
++        ADD_HOOKS_DELEGATE("player.freeze")
++
++        void update(float dt) override {
++            auto* pl = utils::get<PlayLayer>();
++            if (pl && (this == pl->m_player1 || this == pl->m_player2) && !m_isDead)
++                return;
++            PlayerObject::update(dt);
++        }
++    };
++
++    class $modify(NoSpikesPLHook, PlayLayer) {
++        ADD_HOOKS_DELEGATE("player.nospikes")
++
++        void destroyPlayer(PlayerObject* player, GameObject* object) override {
++            if (object && object != m_anticheatSpike) {
++                auto type = object->m_objectType;
++                if (type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard)
++                    return;
++            }
++            PlayLayer::destroyPlayer(player, object);
++        }
++    };
++
++    class $modify(NoRotationGJBGLHook, GJBaseGameLayer) {
++        ADD_HOOKS_DELEGATE("player.norotation")
++
++        void update(float dt) override {
++            GJBaseGameLayer::update(dt);
++            if (m_player1) m_player1->setRotation(0.f);
++            if (m_player2) m_player2->setRotation(0.f);
++        }
++    };
++
++    class $modify(EverythingHurtsGJBGLHook, GJBaseGameLayer) {
++        ADD_HOOKS_DELEGATE("player.everythinghurts")
++
++        void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* sectionObjects, int objectCount, float dt) {
++            auto* pl = utils::get<PlayLayer>();
++            if (pl && static_cast<GJBaseGameLayer*>(pl) == this && player && !player->m_isDead && sectionObjects) {
++                auto playerRect = player->getObjectRect();
++                for (int i = 0; i < objectCount; i++) {
++                    auto* obj = sectionObjects->at(i);
++                    if (!obj || obj->m_isPassable) continue;
++                    if (obj->m_objectType != GameObjectType::Solid && obj->m_objectType != GameObjectType::Slope) continue;
++                    if (!playerRect.intersectsRect(obj->getObjectRect())) continue;
++
++                    pl->destroyPlayer(player, obj);
++                    if (player->m_isDead) return;
++                }
++            }
++
++            GJBaseGameLayer::collisionCheckObjects(player, sectionObjects, objectCount, dt);
++        }
++    };
++}

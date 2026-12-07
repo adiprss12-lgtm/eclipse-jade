@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:31:48 +0200
+Subject: [PATCH 28/34] Creator: Playtest Without StartPos
+
+---
+ src/hacks/Creator/PlaytestFromStart.cpp | 54 +++++++++++++++++++++++++
+ 1 file changed, 54 insertions(+)
+ create mode 100644 src/hacks/Creator/PlaytestFromStart.cpp
+
+diff --git a/src/hacks/Creator/PlaytestFromStart.cpp b/src/hacks/Creator/PlaytestFromStart.cpp
+new file mode 100644
+index 0000000..ce3e8f1
+--- /dev/null
++++ b/src/hacks/Creator/PlaytestFromStart.cpp
+@@ -0,0 +1,54 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/binding/LevelSettingsObject.hpp>
++#include <Geode/binding/StartPosObject.hpp>
++#include <Geode/modify/LevelEditorLayer.hpp>
++
++namespace eclipse::hacks::Creator {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsPlaytestFromStart{
++        {"creator.playtestfromstart", "Playtest Without StartPos"},
++        {"creator.playtestfromstart.desc", "Playtesting in the editor always starts from the beginning of the level, even if it has StartPos objects. The StartPos themselves aren't changed."},
++    };
++
++    /// Playtest Without StartPos: the editor's playtest ignores StartPos objects.
++    class $hack(PlaytestFromStart) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.creator");
++            tab->addToggle("creator.playtestfromstart")->setDescription()->handleKeybinds();
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Playtest Without StartPos"; }
++    };
++
++    REGISTER_HACK(PlaytestFromStart)
++
++    constexpr int PLAYTEST_STARTPOS_ID = 31;
++
++    class $modify(PlaytestFromStartLELHook, LevelEditorLayer) {
++        ADD_HOOKS_DELEGATE("creator.playtestfromstart")
++
++        void onPlaytest() {
++            // GD never starts a playtest from a StartPos marked "disabled": mark them all for the moment
++            // GD picks where to start, then put every flag back the way it was (so nothing is saved differently)
++            std::vector<LevelSettingsObject*> disabled;
++            if (m_objects) {
++                for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(m_objects)) {
++                    if (!obj || obj->m_objectID != PLAYTEST_STARTPOS_ID) continue;
++                    auto* settings = static_cast<StartPosObject*>(obj)->m_startSettings;
++                    if (!settings || settings->m_disableStartPos) continue;
++                    settings->m_disableStartPos = true;
++                    disabled.push_back(settings);
++                }
++            }
++
++            LevelEditorLayer::onPlaytest();
++
++            for (auto* settings : disabled) settings->m_disableStartPos = false;
++        }
++    };
++}

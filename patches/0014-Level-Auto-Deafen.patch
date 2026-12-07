@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:30 +0200
+Subject: [PATCH 14/34] Level: Auto Deafen
+
+---
+ src/hacks/Level/AutoDeafen.cpp | 225 +++++++++++++++++++++++++++++++++
+ 1 file changed, 225 insertions(+)
+ create mode 100644 src/hacks/Level/AutoDeafen.cpp
+
+diff --git a/src/hacks/Level/AutoDeafen.cpp b/src/hacks/Level/AutoDeafen.cpp
+new file mode 100644
+index 0000000..224553d
+--- /dev/null
++++ b/src/hacks/Level/AutoDeafen.cpp
+@@ -0,0 +1,225 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/input-float.hpp>
++#include <modules/gui/components/keybind.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/keybinds/manager.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/PlayLayer.hpp>
++
++#ifdef GEODE_IS_WINDOWS
++#include <Windows.h>
++
++namespace eclipse::hacks::Level {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsAutoDeafen{
++        {"level.autodeafen", "Auto Deafen"},
++        {"level.autodeafen.desc", "Presses your Discord deafen hotkey when you reach the percentage set for the current level, and again when the attempt ends. Never triggers when playing from a StartPos (Windows only)."},
++        {"level.autodeafen.percent", "Deafen At (This Level)"},
++        {"level.autodeafen.percent.desc", "Saved separately for every level; new levels start at 0% (off). Open a level (e.g. from the pause menu) to set its percentage."},
++        {"level.autodeafen.key", "Discord Deafen Hotkey"},
++        {"level.autodeafen.practice", "Also In Practice Mode"},
++    };
++
++    /// Converts an Eclipse key to a Windows virtual-key code (0 if unsupported).
++    static WORD toVirtualKey(keybinds::Keys key) {
++        using keybinds::Keys;
++        auto k = static_cast<int>(key);
++
++        if (k >= static_cast<int>(Keys::A) && k <= static_cast<int>(Keys::Z))
++            return static_cast<WORD>('A' + (k - static_cast<int>(Keys::A)));
++        if (k >= static_cast<int>(Keys::Num0) && k <= static_cast<int>(Keys::Num9))
++            return static_cast<WORD>('0' + (k - static_cast<int>(Keys::Num0)));
++        if (k >= static_cast<int>(Keys::F1) && k <= static_cast<int>(Keys::F24))
++            return static_cast<WORD>(VK_F1 + (k - static_cast<int>(Keys::F1)));
++        if (k >= static_cast<int>(Keys::NumPad0) && k <= static_cast<int>(Keys::NumPad9))
++            return static_cast<WORD>(VK_NUMPAD0 + (k - static_cast<int>(Keys::NumPad0)));
++
++        switch (key) {
++            case Keys::Space: return VK_SPACE;
++            case Keys::Apostrophe: return VK_OEM_7;
++            case Keys::Comma: return VK_OEM_COMMA;
++            case Keys::Minus: return VK_OEM_MINUS;
++            case Keys::Period: return VK_OEM_PERIOD;
++            case Keys::Slash: return VK_OEM_2;
++            case Keys::Semicolon: return VK_OEM_1;
++            case Keys::Equal: return VK_OEM_PLUS;
++            case Keys::LeftBracket: return VK_OEM_4;
++            case Keys::Backslash: return VK_OEM_5;
++            case Keys::RightBracket: return VK_OEM_6;
++            case Keys::GraveAccent: return VK_OEM_3;
++            case Keys::Insert: return VK_INSERT;
++            case Keys::Delete: return VK_DELETE;
++            case Keys::Home: return VK_HOME;
++            case Keys::End: return VK_END;
++            case Keys::PageUp: return VK_PRIOR;
++            case Keys::PageDown: return VK_NEXT;
++            case Keys::Pause: return VK_PAUSE;
++            case Keys::ScrollLock: return VK_SCROLL;
++            case Keys::Up: return VK_UP;
++            case Keys::Down: return VK_DOWN;
++            case Keys::Left: return VK_LEFT;
++            case Keys::Right: return VK_RIGHT;
++            default: return 0;
++        }
++    }
++
++    /// Sends the configured hotkey (with modifiers) to the system, e.g. Discord's "Toggle Deafen" keybind.
++    static void sendHotkey(keybinds::KeybindProps props) {
++        WORD vk = toVirtualKey(props.key);
++        if (vk == 0) {
++            geode::log::warn("Auto Deafen: unsupported key {}", keybinds::keyToString(props));
++            return;
++        }
++
++        std::vector<WORD> modifiers;
++        auto mods = static_cast<uint8_t>(props.mods);
++        if (mods & static_cast<uint8_t>(geode::KeyboardModifier::Control)) modifiers.push_back(VK_CONTROL);
++        if (mods & static_cast<uint8_t>(geode::KeyboardModifier::Shift)) modifiers.push_back(VK_SHIFT);
++        if (mods & static_cast<uint8_t>(geode::KeyboardModifier::Alt)) modifiers.push_back(VK_MENU);
++
++        std::vector<INPUT> inputs;
++        auto push = [&inputs](WORD key, bool up) {
++            INPUT input{};
++            input.type = INPUT_KEYBOARD;
++            input.ki.wVk = key;
++            input.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
++            inputs.push_back(input);
++        };
++
++        for (auto mod : modifiers) push(mod, false);
++        push(vk, false);
++        push(vk, true);
++        for (auto it = modifiers.rbegin(); it != modifiers.rend(); ++it) push(*it, true);
++
++        SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
++    }
++
++    static bool s_deafened = false;
++
++    static void undeafen() {
++        if (!s_deafened) return;
++        s_deafened = false;
++        sendHotkey(config::get<"level.autodeafen.key", keybinds::KeybindProps>(keybinds::KeybindProps{}));
++    }
++
++    /// The deafen percentage is saved per level. This is the level being played ("" outside a level).
++    static std::string s_autoDeafenLevel;
++
++    /// A key that identifies a level across sessions (online ID, main level ID, or the name for local levels).
++    static std::string autoDeafenLevelKey(GJGameLevel* level) {
++        if (!level) return {};
++
++        int id = level->m_levelID.value();
++        if (level->m_levelType == GJLevelType::Main)
++            return fmt::format("main-{}", id);
++        if (level->m_levelType != GJLevelType::Editor && id > 0)
++            return fmt::format("online-{}", id);
++
++        uint32_t hash = 2166136261u; // FNV-1a of the name, since local levels have no ID
++        for (unsigned char c : std::string(level->m_levelName)) hash = (hash ^ c) * 16777619u;
++        return fmt::format("local-{:08x}", hash);
++    }
++
++    static std::string autoDeafenConfigKey(std::string_view level) {
++        return fmt::format("level.autodeafen.levels.{}", level);
++    }
++
++    /// Shows the current level's percentage in the menu (0% = off, the default for levels never set up).
++    static void loadAutoDeafenPercent(GJGameLevel* level) {
++        s_autoDeafenLevel = autoDeafenLevelKey(level);
++        float percent = s_autoDeafenLevel.empty()
++            ? 0.f
++            : config::get<float>(autoDeafenConfigKey(s_autoDeafenLevel), 0.f);
++        config::setTemp<float>("level.autodeafen.percent", percent);
++    }
++
++    /// Auto Deafen: presses your Discord deafen hotkey when you reach the percentage set for this level,
++    /// and presses it again when the attempt ends. Never deafens when playing from a StartPos.
++    class $hack(AutoDeafen) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.level");
++            config::setIfEmpty("level.autodeafen.practice", false);
++            config::setIfEmpty<keybinds::KeybindProps>("level.autodeafen.key", keybinds::Keys::None);
++
++            // the percentage used to be one global setting; it's per level now and only lives in temp storage
++            if (config::has("level.autodeafen.percent")) config::erase("level.autodeafen.percent");
++            config::setTemp<float>("level.autodeafen.percent", 0.f);
++
++            tab->addToggle("level.autodeafen")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputFloat("level.autodeafen.percent", 0.f, 100.f, "%.2f%%")
++                          ->setDescription()
++                          ->callback([](float value) {
++                              if (s_autoDeafenLevel.empty()) {
++                                  // not in a level: there's nothing to save this for
++                                  config::setTemp<float>("level.autodeafen.percent", 0.f);
++                                  return;
++                              }
++                              auto key = autoDeafenConfigKey(s_autoDeafenLevel);
++                              if (value <= 0.f) config::erase(key);
++                              else config::set<float>(key, value);
++                          })
++                          ->disableSaving();
++                   options->addKeybind("level.autodeafen.key", "level.autodeafen.key")
++                          ->setDescription("The hotkey you set for \"Toggle Deafen\" in Discord (Settings > Keybinds).");
++                   options->addToggle("level.autodeafen.practice");
++               });
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Auto Deafen"; }
++    };
++
++    REGISTER_HACK(AutoDeafen)
++
++    /// Tracks which level is open, whether or not Auto Deafen is on, so the menu always shows its percentage.
++    class $modify(AutoDeafenLevelPLHook, PlayLayer) {
++        bool init(GJGameLevel* level, bool dontCreateObjects) {
++            loadAutoDeafenPercent(level);
++            return PlayLayer::init(level, dontCreateObjects);
++        }
++
++        void onQuit() {
++            undeafen();
++            PlayLayer::onQuit();
++            loadAutoDeafenPercent(nullptr);
++        }
++    };
++
++    class $modify(AutoDeafenPLHook, PlayLayer) {
++        ADD_HOOKS_DELEGATE("level.autodeafen")
++
++        void postUpdate(float dt) {
++            PlayLayer::postUpdate(dt);
++
++            if (s_deafened || m_isPlatformer || m_hasCompletedLevel || !m_player1 || m_player1->m_isDead) return;
++            if (m_isPracticeMode && !config::get<"level.autodeafen.practice", bool>(false)) return;
++            if (m_startPosObject) return; // playing from a StartPos: Auto Deafen stays off
++
++            auto percent = config::getTemp<float>("level.autodeafen.percent", 0.f);
++            if (percent <= 0.f) return; // off for this level
++            if (utils::getActualProgress(this) < percent) return;
++
++            auto key = config::get<"level.autodeafen.key", keybinds::KeybindProps>(keybinds::KeybindProps{});
++            if (key.key == keybinds::Keys::None) return;
++
++            s_deafened = true;
++            sendHotkey(key);
++        }
++
++        void resetLevel() {
++            undeafen();
++            PlayLayer::resetLevel();
++        }
++
++        void levelComplete() {
++            PlayLayer::levelComplete();
++            undeafen();
++        }
++    };
++}
++#endif

@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:26:29 +0200
+Subject: [PATCH 04/34] Global: Lock Delta, Lag Spike Guard, Low FPS Pause
+
+---
+ src/hacks/Global/FrameTiming.cpp | 203 +++++++++++++++++++++++++++++++
+ 1 file changed, 203 insertions(+)
+ create mode 100644 src/hacks/Global/FrameTiming.cpp
+
+diff --git a/src/hacks/Global/FrameTiming.cpp b/src/hacks/Global/FrameTiming.cpp
+new file mode 100644
+index 0000000..23fdbab
+--- /dev/null
++++ b/src/hacks/Global/FrameTiming.cpp
+@@ -0,0 +1,203 @@
++#include <modules/config/config.hpp>
++#include <modules/gui/gui.hpp>
++#include <modules/gui/components/float-toggle.hpp>
++#include <modules/gui/components/input-float.hpp>
++#include <modules/gui/components/input-int.hpp>
++#include <modules/gui/components/toggle.hpp>
++#include <modules/hack/hack.hpp>
++#include <modules/i18n/translations.hpp>
++
++#include <Geode/modify/CCScheduler.hpp>
++
++#ifdef GEODE_IS_WINDOWS
++#include <Windows.h>
++#endif
++
++namespace eclipse::hacks::Global {
++    // English text for this feature (used until the translations repository has these keys)
++    static i18n::BuiltinStrings s_stringsFrameTiming{
++        {"global.lockdelta", "Lock Delta"},
++        {"global.lockdelta.desc", "Advances the game by the same fixed time step every frame, regardless of how long the frame actually took."},
++        {"global.lockdelta.fps", "Delta FPS"},
++        {"global.lockdelta.fps.desc", "The game advances 1/this seconds per frame. Match it to your FPS cap for real-time speed."},
++        {"global.lagspikeguard", "Lag Spike Guard"},
++        {"global.lagspikeguard.desc", "Limits how much game time a single slow frame can skip, so a stutter doesn't throw you forward."},
++        {"global.lagspikeguard.maxms", "Max Frame Time"},
++        {"global.lagspikeguard.maxms.desc", "Frames longer than this are treated as if they took exactly this long."},
++        {"global.lowfpspause", "Low FPS Pause"},
++        {"global.lowfpspause.desc", "Automatically pauses the level when your FPS drops below a threshold for several frames in a row."},
++        {"global.lowfpspause.threshold", "FPS Threshold"},
++        {"global.lowfpspause.frames", "Slow Frames Before Pausing"},
++        {"global.unfocusedfps", "Unfocused FPS"},
++        {"global.unfocusedfps.desc", "Lowers the FPS cap while the game window isn't focused (Windows only)."},
++    };
++
++    /// Lock Delta: feed the scheduler a constant delta time, so the game advances by the same
++    /// amount every frame regardless of how long the frame actually took.
++    /// Lag Spike Guard: clamp unusually long frames, so a hitch doesn't make the game catch up in one go.
++    class $hack(FrameTiming) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.global");
++
++            config::setIfEmpty("global.lockdelta.fps", 240.f);
++            config::setIfEmpty("global.lagspikeguard.maxms", 50.f);
++
++            tab->addToggle("global.lockdelta")
++               ->markCheat()
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputFloat("global.lockdelta.fps", 1.f, 100000.f, "%.0f FPS")->setDescription();
++               });
++
++            tab->addToggle("global.lagspikeguard")
++               ->markCheat()
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputFloat("global.lagspikeguard.maxms", 1.f, 1000.f, "%.0f ms")->setDescription();
++               });
++        }
++
++        // both change how fast game time advances, so they count as cheats (like Speedhack)
++        [[nodiscard]] bool isCheating() const override {
++            return config::get<"global.lockdelta", bool>(false)
++                || config::get<"global.lagspikeguard", bool>(false);
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Frame Timing"; }
++    };
++
++    REGISTER_HACK(FrameTiming)
++
++    class $modify(FrameTimingSchedulerHook, cocos2d::CCScheduler) {
++        static void onModify(auto& self) {
++            // run before Speedhack, so the speed multiplier still applies on top of the locked delta
++            FIRST_PRIORITY("cocos2d::CCScheduler::update");
++        }
++
++        void update(float dt) override {
++            if (config::get<"global.lockdelta", bool>(false)) {
++                auto fps = config::get<"global.lockdelta.fps", double>(240.0);
++                if (fps > 0.0) dt = static_cast<float>(1.0 / fps);
++            } else if (config::get<"global.lagspikeguard", bool>(false)) {
++                auto maxDt = config::get<"global.lagspikeguard.maxms", double>(50.0) / 1000.0;
++                if (maxDt > 0.0 && dt > maxDt) dt = static_cast<float>(maxDt);
++            }
++
++            CCScheduler::update(dt);
++        }
++    };
++
++    /// Low FPS Pause: pauses the level when the framerate stays below a threshold for a while.
++    class $hack(LowFPSPause) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.global");
++
++            config::setIfEmpty("global.lowfpspause.threshold", 20.f);
++            config::setIfEmpty("global.lowfpspause.frames", 5);
++
++            tab->addToggle("global.lowfpspause")
++               ->setDescription()
++               ->handleKeybinds()
++               ->addOptions([](auto options) {
++                   options->addInputFloat("global.lowfpspause.threshold", 1.f, 1000.f, "%.0f FPS");
++                   options->addInputInt("global.lowfpspause.frames", 1, 1000);
++               });
++        }
++
++        void update() override {
++            using clock = std::chrono::steady_clock;
++            static clock::time_point s_lastFrame = clock::now();
++            static int s_slowFrames = 0;
++            static int s_graceFrames = 0;
++
++            auto now = clock::now();
++            double frameTime = std::chrono::duration<double>(now - s_lastFrame).count();
++            s_lastFrame = now;
++
++            if (!config::get<"global.lowfpspause", bool>(false)) {
++                s_slowFrames = 0;
++                return;
++            }
++
++            auto* pl = utils::get<PlayLayer>();
++            if (!pl || pl->m_isPaused || pl->m_hasCompletedLevel || !pl->m_started || pl->m_player1->m_isDead) {
++                // give the game a few frames to settle after loading/respawning/unpausing
++                s_slowFrames = 0;
++                s_graceFrames = 30;
++                return;
++            }
++
++            if (s_graceFrames > 0) {
++                s_graceFrames--;
++                return;
++            }
++
++            auto threshold = config::get<"global.lowfpspause.threshold", double>(20.0);
++            auto needed = config::get<"global.lowfpspause.frames", int>(5);
++
++            if (frameTime > 0.0 && 1.0 / frameTime < threshold) {
++                if (++s_slowFrames >= needed) {
++                    s_slowFrames = 0;
++                    pl->pauseGame(false);
++                }
++            } else {
++                s_slowFrames = 0;
++            }
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Low FPS Pause"; }
++    };
++
++    REGISTER_HACK(LowFPSPause)
++
++#ifdef GEODE_IS_WINDOWS
++    /// Unfocused FPS: lowers the framerate cap while the game window is not focused.
++    class $hack(UnfocusedFPS) {
++        void init() override {
++            auto tab = gui::MenuTab::find("tab.global");
++            config::setIfEmpty("global.unfocusedfps", 30.f);
++            tab->addFloatToggle("global.unfocusedfps", 1.f, 1000.f, "%.0f FPS")
++               ->setDescription()
++               ->handleKeybinds()
++               ->toggleCallback([] {
++                   if (!config::get<bool>("global.unfocusedfps.toggle", false))
++                       restore();
++               });
++        }
++
++        static inline bool s_limited = false;
++        static inline double s_savedInterval = 1.0 / 60.0;
++
++        static void restore() {
++            if (!s_limited) return;
++            s_limited = false;
++            utils::get<cocos2d::CCDirector>()->setAnimationInterval(s_savedInterval);
++        }
++
++        void update() override {
++            if (!config::get<"global.unfocusedfps.toggle", bool>(false)) return;
++
++            HWND hwnd = WindowFromDC(wglGetCurrentDC());
++            if (!hwnd) return;
++            bool focused = GetForegroundWindow() == hwnd;
++
++            auto* director = utils::get<cocos2d::CCDirector>();
++            if (!focused && !s_limited) {
++                s_savedInterval = director->getAnimationInterval();
++                auto fps = config::get<"global.unfocusedfps", double>(30.0);
++                if (fps <= 0.0) return;
++                director->setAnimationInterval(1.0 / fps);
++                s_limited = true;
++            } else if (focused && s_limited) {
++                restore();
++            }
++        }
++
++        [[nodiscard]] const char* getId() const override { return "Unfocused FPS"; }
++    };
++
++    REGISTER_HACK(UnfocusedFPS)
++#endif
++}
