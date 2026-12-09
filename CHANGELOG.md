@@ -17,6 +17,7 @@ Every successful build of `main` is published as a release named `build-<number>
 - **End Screen Info:** the completing attempt's jumps and time.
 
 ### Changed
+- **Attempt Replays:** the Replays list now shows every replay (replays recorded since the game started were missing from the ImGui menu) under a short name like `Bloodbath  67.42%  Dec 7, 16:26`, with the open level's replays first, best first. Typing in the list filters it (by level, percentage or date) and Enter picks the first match. Also applies to the Bot's replay list: it refreshes when opened, focuses the search box and supports Enter.
 - **Auto Update** only installs a download if its SHA-256 matches the checksum published with the release (`<file>.geode.sha256`, plus GitHub's own asset digest when there is one).
 - The single `eclipse-jade.patch` is now a series of patches in `patches/`, one per feature. See "How this repository works" in the README.
 - Each feature now registers its own English strings, so `translations-en_US-additions.json` is gone; `scripts/export-strings.py` makes it when needed.

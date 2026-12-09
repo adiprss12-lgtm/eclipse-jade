@@ -4,16 +4,20 @@ Date: Mon, 7 Dec 2026 16:26:30 +0200
 Subject: [PATCH 13/34] Level: Attempt Replays
 
 ---
- src/hacks/Level/AttemptReplays.cpp | 962 +++++++++++++++++++++++++++++
- 1 file changed, 962 insertions(+)
+ src/hacks/Level/AttemptReplays.cpp            | 1059 +++++++++++++++++
+ .../components/DirectoryComboComponent.hpp    |    5 +-
+ src/modules/gui/components/components.cpp     |   30 +
+ .../gui/components/filesystem-combo.hpp       |   18 +
+ src/modules/gui/imgui/components/theme.cpp    |   52 +-
+ 5 files changed, 1149 insertions(+), 15 deletions(-)
  create mode 100644 src/hacks/Level/AttemptReplays.cpp
 
 diff --git a/src/hacks/Level/AttemptReplays.cpp b/src/hacks/Level/AttemptReplays.cpp
 new file mode 100644
-index 0000000..f674244
+index 0000000..b458307
 --- /dev/null
 +++ b/src/hacks/Level/AttemptReplays.cpp
-@@ -0,0 +1,962 @@
+@@ -0,0 +1,1059 @@
 +#include <asp/fs/fs.hpp>
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
@@ -33,11 +37,13 @@ index 0000000..f674244
 +#include <Geode/modify/PlayLayer.hpp>
 +#include <Geode/ui/Notification.hpp>
 +#include <Geode/utils/file.hpp>
++#include <Geode/utils/string.hpp>
 +
 +#include <algorithm>
 +#include <atomic>
 +#include <memory>
 +#include <cctype>
++#include <charconv>
 +#include <cstring>
 +#include <ctime>
 +#include <map>
@@ -53,6 +59,7 @@ index 0000000..f674244
 +        {"level.attemptreplays", "Attempt Replays"},
 +        {"level.attemptreplays.desc", "Records every normal-mode attempt as movement data (no video) so you can watch it again: the level replays with your exact path and clicks. Practice mode and platformer levels aren't recorded."},
 +        {"level.attemptreplays.list", "Replays"},
++        {"level.attemptreplays.list.desc", "Every saved replay, shown as level, percentage and date. The current level's replays come first, best first. Open the list and type to search (level name, percentage or date); Enter picks the first match."},
 +        {"level.attemptreplays.play", "Play Selected"},
 +        {"level.attemptreplays.play.desc", "Restarts the level and plays the selected replay (open the level it belongs to first). Your clicks are ignored while it plays, and it never counts as progress."},
 +        {"level.attemptreplays.stop", "Stop Replay"},
@@ -309,6 +316,90 @@ index 0000000..f674244
 +                return std::nullopt;
 +            }
 +            return info;
++        }
++
++        /// Short name for the replay list: "Bloodbath  67.42%  Dec 7, 16:26" (+ "(imported)").
++        /// Empty if the file name isn't one of ours (the list then shows the file name).
++        static std::string arShortName(asp::fs::Path const& path) {
++            auto info = parseFileName(path);
++            if (!info) return {};
++
++            std::string level = info->level;
++            if (level.size() > 24) {
++                level.resize(22);
++                while (!level.empty() && level.back() == ' ') level.pop_back();
++                level += "..";
++            }
++
++            std::string percent = fmt::format("{:.2f}", info->percent);
++            while (percent.back() == '0') percent.pop_back();
++            if (percent.back() == '.') percent.pop_back();
++
++            // the stamp is "YYYY-MM-DD HH-MM-SS"
++            std::string when = info->stamp;
++            auto number = [&](size_t pos, size_t len) {
++                int value = -1;
++                if (pos + len > info->stamp.size()) return -1;
++                auto const* begin = info->stamp.data() + pos;
++                auto [end, ec] = std::from_chars(begin, begin + len, value);
++                return ec == std::errc() && end == begin + len ? value : -1;
++            };
++            int year = number(0, 4), month = number(5, 2), day = number(8, 2), hour = number(11, 2), minute = number(14, 2);
++            if (info->stamp.size() == 19 && year > 0 && month >= 1 && month <= 12 && day > 0 && hour >= 0 && minute >= 0) {
++                static constexpr char const* MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
++                std::time_t now = std::time(nullptr);
++                std::tm tm{};
++                localtime_s(&tm, &now);
++                when = tm.tm_year + 1900 == year
++                    ? fmt::format("{} {}, {:02}:{:02}", MONTHS[month - 1], day, hour, minute)
++                    : fmt::format("{} {} {}, {:02}:{:02}", MONTHS[month - 1], day, year, hour, minute);
++            }
++
++            auto name = fmt::format("{}  {}%  {}", level, percent, when);
++            auto importedDir = std::string((replaysDir() / "imported").view());
++            if (std::string(path.view()).starts_with(importedDir)) name += "  (imported)";
++            return name;
++        }
++
++        /// Order of the replay list: only replay files; the open level's replays first, then by level;
++        /// best percentage first, newest first.
++        static void arSortReplayList(std::vector<asp::fs::Path>& items) {
++            std::string current;
++            if (auto* pl = utils::get<PlayLayer>(); pl && pl->m_level)
++                current = safeName(std::string(pl->m_level->m_levelName));
++
++            struct Entry {
++                asp::fs::Path path;
++                FileInfo info;
++                std::string levelLower;
++                bool parsed = false;
++                bool here = false;
++            };
++            std::vector<Entry> entries;
++            entries.reserve(items.size());
++            for (auto& path : items) {
++                if (path.extension() != "ejr") continue; // e.g. the "imported" folder itself
++                Entry entry;
++                if (auto info = parseFileName(path)) {
++                    entry.info = std::move(*info);
++                    entry.parsed = true;
++                    entry.here = !current.empty() && entry.info.level == current;
++                    entry.levelLower = geode::utils::string::toLower(entry.info.level);
++                }
++                entry.path = std::move(path);
++                entries.push_back(std::move(entry));
++            }
++
++            std::ranges::stable_sort(entries, [](Entry const& a, Entry const& b) {
++                if (a.here != b.here) return a.here;
++                if (a.parsed != b.parsed) return a.parsed;
++                if (a.levelLower != b.levelLower) return a.levelLower < b.levelLower;
++                if (a.info.percent != b.info.percent) return a.info.percent > b.info.percent;
++                return a.info.stamp > b.info.stamp;
++            });
++
++            items.clear();
++            for (auto& entry : entries) items.push_back(std::move(entry.path));
 +        }
 +
 +        static std::mutex s_fileMutex;
@@ -661,7 +752,9 @@ index 0000000..f674244
 +            config::set<std::string>("level.attemptreplays.ghost.pinned", std::string(path.view()));
 +            arForgetGhost();
 +            if (auto* pl = utils::get<PlayLayer>()) arRequestGhost(pl);
-+            arNotify(i18n::format("level.attemptreplays.msg.ghostpinned", std::string(path.stem().value())), geode::NotificationIcon::Success);
++            auto shortName = arShortName(path);
++            if (shortName.empty()) shortName = std::string(path.stem().value());
++            arNotify(i18n::format("level.attemptreplays.msg.ghostpinned", shortName), geode::NotificationIcon::Success);
 +        }
 +
 +        static void arUnpinGhost() {
@@ -749,7 +842,10 @@ index 0000000..f674244
 +                   ->setDescription()
 +                   ->handleKeybinds()
 +                   ->addOptions([](auto options) {
-+                       options->addFilesystemCombo("level.attemptreplays.list", "level.attemptreplays.selected", replaysDir());
++                       options->addFilesystemCombo("level.attemptreplays.list", "level.attemptreplays.selected", replaysDir())
++                              ->setItemFilter(arSortReplayList)
++                              ->setDisplayName(arShortName)
++                              ->setDescription("level.attemptreplays.list.desc");
 +                       options->addButton("level.attemptreplays.play")
 +                              ->setDescription()
 +                              ->handleKeybinds()
@@ -787,6 +883,11 @@ index 0000000..f674244
 +                              ->setDescription("level.attemptreplays.maxperlevel.desc")
 +                              ->callback([](int) { cleanUpInBackground(); });
 +                   });
++
++                // the list used to be able to pick the "imported" folder itself
++                auto selected = config::get<asp::fs::Path>("level.attemptreplays.selected", asp::fs::Path());
++                if (!selected.empty() && selected.extension() != "ejr")
++                    config::set<std::string_view>("level.attemptreplays.selected", "");
 +
 +                cleanUpInBackground(); // apply Auto Delete to what's already there
 +            }
@@ -976,3 +1077,199 @@ index 0000000..f674244
 +}
 +
 +#endif
+diff --git a/src/modules/gui/cocos/components/DirectoryComboComponent.hpp b/src/modules/gui/cocos/components/DirectoryComboComponent.hpp
+index 33be391..8711f2e 100644
+--- a/src/modules/gui/cocos/components/DirectoryComboComponent.hpp
++++ b/src/modules/gui/cocos/components/DirectoryComboComponent.hpp
+@@ -19,7 +19,7 @@ namespace eclipse::gui::cocos {
+                 m_valueLabel->setString("");
+                 return;
+             }
+-            m_valueLabel->setString(m_component->getItems()[m_index].filename().value());
++            m_valueLabel->setString(m_component->getLabels()[m_index]);
+             m_valueLabel->limitLabelWidth(70.f, 1.5f, 0.25f);
+         }
+ 
+@@ -87,8 +87,7 @@ namespace eclipse::gui::cocos {
+             this->addChildAtPosition(arrowBtn2, geode::Anchor::Right, { -115.f, 0.f });
+ 
+             auto value = m_component->getValue();
+-            auto filename = value.filename().value_or("unknown");
+-            m_valueLabel = TranslatedLabel::createRaw(filename.string());
++            m_valueLabel = TranslatedLabel::createRaw(value.empty() ? std::string("unknown") : m_component->getDisplayName(value));
+             m_valueLabel->setColor(tm->getForegroundColor().toCCColor3B());
+             this->addChildAtPosition(m_valueLabel, geode::Anchor::Right, { -70.f, 0.f });
+ 
+diff --git a/src/modules/gui/components/components.cpp b/src/modules/gui/components/components.cpp
+index 74ac7b1..7ef594b 100644
+--- a/src/modules/gui/components/components.cpp
++++ b/src/modules/gui/components/components.cpp
+@@ -259,6 +259,30 @@ namespace eclipse::gui {
+     }
+ 
+     std::vector<asp::fs::Path> const& FilesystemComboComponent::getItems() const { return m_items; }
++    std::vector<std::string> const& FilesystemComboComponent::getLabels() const { return m_labels; }
++
++    std::string FilesystemComboComponent::getDisplayName(asp::fs::Path const& path) const {
++        if (path.empty()) return {};
++        if (m_displayName) {
++            auto name = m_displayName(path);
++            if (!name.empty()) return name;
++        }
++        return std::string(path.stem().value_or(""));
++    }
++
++    FilesystemComboComponent* FilesystemComboComponent::setDisplayName(Function<std::string(asp::fs::Path const&)>&& func) {
++        m_displayName = std::move(func);
++        globFiles();
++        return this;
++    }
++
++    FilesystemComboComponent* FilesystemComboComponent::setItemFilter(Function<void(std::vector<asp::fs::Path>&)>&& func) {
++        m_itemFilter = std::move(func);
++        globFiles();
++        return this;
++    }
++
++    void FilesystemComboComponent::refresh() { globFiles(); }
+ 
+     void FilesystemComboComponent::setValue(asp::fs::Path path) const {
+         store_value(m_id, std::move(path), m_noSave);
+@@ -283,6 +307,7 @@ namespace eclipse::gui {
+ 
+     void FilesystemComboComponent::globFiles() {
+         m_items.clear();
++        m_labels.clear();
+ 
+         if (!m_directory.exists()) return;
+ 
+@@ -300,6 +325,11 @@ namespace eclipse::gui {
+ 
+             m_items.push_back(item.unwrap().path);
+         }
++
++        if (m_itemFilter) m_itemFilter(m_items);
++
++        m_labels.reserve(m_items.size());
++        for (auto const& item : m_items) m_labels.push_back(getDisplayName(item));
+     }
+ 
+     #pragma endregion FilesystemComboComponent
+diff --git a/src/modules/gui/components/filesystem-combo.hpp b/src/modules/gui/components/filesystem-combo.hpp
+index 16c0ad8..34ecc78 100644
+--- a/src/modules/gui/components/filesystem-combo.hpp
++++ b/src/modules/gui/components/filesystem-combo.hpp
+@@ -21,6 +21,21 @@ namespace eclipse::gui {
+         /// @brief Get the combo items.
+         [[nodiscard]] std::vector<asp::fs::Path> const& getItems() const;
+ 
++        /// @brief Get the text shown for each item (same order as getItems()).
++        [[nodiscard]] std::vector<std::string> const& getLabels() const;
++
++        /// @brief Get the text shown for a path (the file name without extension, unless setDisplayName was used).
++        [[nodiscard]] std::string getDisplayName(asp::fs::Path const& path) const;
++
++        /// @brief Show each file under a shorter / friendlier name instead of its file name.
++        FilesystemComboComponent* setDisplayName(Function<std::string(asp::fs::Path const&)>&& func);
++
++        /// @brief Drop or reorder the items every time the folder is read again.
++        FilesystemComboComponent* setItemFilter(Function<void(std::vector<asp::fs::Path>&)>&& func);
++
++        /// @brief Read the folder again.
++        void refresh();
++
+         /// @brief Set the combo value.
+         void setValue(asp::fs::Path path) const;
+ 
+@@ -45,7 +60,10 @@ namespace eclipse::gui {
+         std::string m_title;
+         asp::fs::Path m_directory;
+         std::vector<asp::fs::Path> m_items;
++        std::vector<std::string> m_labels;
+         Function<void(int)> m_callback;
++        mutable Function<std::string(asp::fs::Path const&)> m_displayName; // (geode::Function can't be called through const)
++        Function<void(std::vector<asp::fs::Path>&)> m_itemFilter;
+ 
+         std::string m_searchBuffer;
+     };
+diff --git a/src/modules/gui/imgui/components/theme.cpp b/src/modules/gui/imgui/components/theme.cpp
+index 57b9269..d1cf963 100644
+--- a/src/modules/gui/imgui/components/theme.cpp
++++ b/src/modules/gui/imgui/components/theme.cpp
+@@ -316,29 +316,55 @@ namespace eclipse::gui::imgui {
+     }
+ 
+     void Theme::visitFilesystemCombo(FilesystemComboComponent* combo) const {
+-        auto& items = combo->getItems();
+         auto value = combo->getValue();
+         auto title = i18n::get(combo->getTitle());
+-        auto preview = value.empty() ? std::string("None") : std::string(value.stem().value_or(""));
++        auto preview = value.empty() ? std::string("None") : combo->getDisplayName(value);
+ 
+         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * (title.empty() ? .9f : .5f));
+         if (ImGui::BeginCombo(
+             fmt::format("##{}", title).c_str(),
+             preview.c_str()
+         )) {
+-            ImGui::InputText("##search", combo->getSearchBuffer());
+-            for (int n = 0; n < items.size(); n++) {
+-                auto option = std::string(items[n].stem().value());
+-                if(geode::utils::string::toLower(option).find(geode::utils::string::toLower(*combo->getSearchBuffer())) != std::string::npos) {
+-                    bool const is_selected = (value == items[n]);
+-                    if (ImGui::Selectable(option.c_str(), is_selected)) {
+-                        combo->setValue(n);
+-                        combo->triggerCallback(n);
+-                    }
++            auto* search = combo->getSearchBuffer();
++            if (ImGui::IsWindowAppearing()) {
++                // read the folder again (combos inside an options popup aren't refreshed every frame,
++                // so files made since the game started were missing) and start with an empty search
++                combo->refresh();
++                search->clear();
++                ImGui::SetKeyboardFocusHere();
++            }
++            // Enter picks the first suggestion
++            bool submitted = ImGui::InputTextWithHint("##search", "Type to search...", search, ImGuiInputTextFlags_EnterReturnsTrue);
++
++            auto& items = combo->getItems();
++            auto& labels = combo->getLabels();
++            auto needle = geode::utils::string::toLower(*search);
++            int shown = 0;
++            for (int n = 0; n < static_cast<int>(items.size()); n++) {
++                auto const& option = labels[n];
++                bool matches = needle.empty()
++                    || geode::utils::string::toLower(option).find(needle) != std::string::npos
++                    || geode::utils::string::toLower(std::string(items[n].stem().value_or(""))).find(needle) != std::string::npos;
++                if (!matches) continue;
++
++                if (submitted && shown == 0) {
++                    combo->setValue(n);
++                    combo->triggerCallback(n);
++                    ImGui::CloseCurrentPopup();
++                }
++                ++shown;
+ 
+-                    if (is_selected) ImGui::SetItemDefaultFocus();
++                bool const is_selected = (value == items[n]);
++                ImGui::PushID(n); // short labels can repeat
++                if (ImGui::Selectable(option.c_str(), is_selected)) {
++                    combo->setValue(n);
++                    combo->triggerCallback(n);
+                 }
++                ImGui::PopID();
++
++                if (is_selected) ImGui::SetItemDefaultFocus();
+             }
++            if (shown == 0) ImGui::TextDisabled("%s", items.empty() ? "Nothing here yet" : "No matches");
+             ImGui::EndCombo();
+         }
+         ImGui::PopItemWidth();
+@@ -353,6 +379,8 @@ namespace eclipse::gui::imgui {
+ 
+         if (combo->getFlags() & ComponentFlags::SearchedFor)
+             ImGui::PopStyleColor();
++
++        handleTooltip(combo->getDescription());
+     }
+ 
+     void Theme::visitSlider(SliderComponent* slider) const {
