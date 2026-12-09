@@ -47,7 +47,7 @@ index 034d1a3..9453415 100644
              false, 0.35f, gui::Color(1.f, 1.f, 1.f, 0.3f),
 diff --git a/src/hacks/Labels/Splits.cpp b/src/hacks/Labels/Splits.cpp
 new file mode 100644
-index 0000000..676b2d0
+index 0000000..5ada790
 --- /dev/null
 +++ b/src/hacks/Labels/Splits.cpp
 @@ -0,0 +1,305 @@
@@ -256,7 +256,7 @@ index 0000000..676b2d0
 +                   ->handleKeybinds()
 +                   ->addOptions([](auto options) {
 +                       options->addInputInt("labels.splits.count", 1, 100)
-+                              ->setDescription()
++                              ->setDescription("labels.splits.count.desc")
 +                              ->callback([](int) {
 +                                  save();
 +                                  if (utils::get<PlayLayer>()) load(s_state.key, s_state.levelName);

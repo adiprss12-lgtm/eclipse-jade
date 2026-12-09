@@ -10,7 +10,7 @@ Subject: [PATCH 32/34] Bot: Continue Recording
  3 files changed, 113 insertions(+), 6 deletions(-)
 
 diff --git a/src/hacks/Bot/Bot.cpp b/src/hacks/Bot/Bot.cpp
-index 1b8fcfc..a90eeca 100644
+index 1b8fcfc..457effe 100644
 --- a/src/hacks/Bot/Bot.cpp
 +++ b/src/hacks/Bot/Bot.cpp
 @@ -8,6 +8,7 @@
@@ -119,7 +119,7 @@ index 1b8fcfc..a90eeca 100644
 +               })
 +               ->addOptions([](auto options) {
 +                   options->addInputInt("bot.continue.frame", 0, 100'000'000)
-+                          ->setDescription()
++                          ->setDescription("bot.continue.frame.desc")
 +                          ->callback([](int) { stopContinuing(); });
 +               });
 +
