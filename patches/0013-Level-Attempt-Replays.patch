@@ -4,26 +4,27 @@ Date: Mon, 7 Dec 2026 16:26:30 +0200
 Subject: [PATCH 13/34] Level: Attempt Replays
 
 ---
- src/hacks/Level/AttemptReplays.cpp            | 1945 +++++++++++++++++
+ src/hacks/Level/AttemptReplays.cpp            | 1946 +++++++++++++++++
  .../components/DirectoryComboComponent.hpp    |    5 +-
  src/modules/gui/components/components.cpp     |   30 +
  .../gui/components/filesystem-combo.hpp       |   18 +
  src/modules/gui/imgui/components/theme.cpp    |   52 +-
  src/modules/recorder/recorder.cpp             |   32 +-
  src/modules/recorder/recorder.hpp             |    9 +
- 7 files changed, 2069 insertions(+), 22 deletions(-)
+ 7 files changed, 2070 insertions(+), 22 deletions(-)
  create mode 100644 src/hacks/Level/AttemptReplays.cpp
 
 diff --git a/src/hacks/Level/AttemptReplays.cpp b/src/hacks/Level/AttemptReplays.cpp
 new file mode 100644
-index 0000000..d00c6a3
+index 0000000..a95ee7d
 --- /dev/null
 +++ b/src/hacks/Level/AttemptReplays.cpp
-@@ -0,0 +1,1945 @@
+@@ -0,0 +1,1946 @@
 +#include <asp/fs/fs.hpp>
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
 +#include <modules/gui/components/button.hpp>
++#include <modules/gui/components/combo.hpp>
 +#include <modules/gui/components/filesystem-combo.hpp>
 +#include <modules/gui/components/input-float.hpp>
 +#include <modules/gui/components/input-int.hpp>
