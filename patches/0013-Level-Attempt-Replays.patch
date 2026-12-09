@@ -16,7 +16,7 @@ Subject: [PATCH 13/34] Level: Attempt Replays
 
 diff --git a/src/hacks/Level/AttemptReplays.cpp b/src/hacks/Level/AttemptReplays.cpp
 new file mode 100644
-index 0000000..3ed1ad6
+index 0000000..d767556
 --- /dev/null
 +++ b/src/hacks/Level/AttemptReplays.cpp
 @@ -0,0 +1,1512 @@
@@ -1125,9 +1125,9 @@ index 0000000..3ed1ad6
 +            });
 +
 +            // render at the clip's size (same as the Internal Recorder: only the pixel scale changes)
-+            s_clipOldScale = {view->m_fScaleX, view->m_fScaleY};
++            s_clipOldScale = cocos2d::CCSize(view->m_fScaleX, view->m_fScaleY);
 +            auto retina = geode::utils::getDisplayFactor();
-+            s_clipNewScale = {width / design.width / retina, height / design.height / retina};
++            s_clipNewScale = cocos2d::CCSize(width / design.width / retina, height / design.height / retina);
 +
 +            // the game runs at the encoder's pace while recording, so the music would be a mess
 +            if (auto* master = arMasterGroup()) {
