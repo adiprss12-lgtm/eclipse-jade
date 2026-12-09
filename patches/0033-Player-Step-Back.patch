@@ -5,12 +5,13 @@ Subject: [PATCH 33/34] Player: Step Back
 
 ---
  src/hacks/Player/StepBack.cpp | 177 ++++++++++++++++++++++++++++++++++
- 1 file changed, 177 insertions(+)
+ src/main.cpp                  |   8 +-
+ 2 files changed, 181 insertions(+), 4 deletions(-)
  create mode 100644 src/hacks/Player/StepBack.cpp
 
 diff --git a/src/hacks/Player/StepBack.cpp b/src/hacks/Player/StepBack.cpp
 new file mode 100644
-index 0000000..2b7dccd
+index 0000000..cdcc850
 --- /dev/null
 +++ b/src/hacks/Player/StepBack.cpp
 @@ -0,0 +1,177 @@
@@ -123,7 +124,7 @@ index 0000000..2b7dccd
 +                   ->callback([](bool enabled) { if (!enabled) clearSnapshots(); })
 +                   ->addOptions([](auto options) {
 +                       options->addKeybind("player.stepback.key", "player.stepback.key")->setDefaultKey(keybinds::Keys::B);
-+                       options->addInputInt("player.stepback.buffer", 1, 2000)->setDescription();
++                       options->addInputInt("player.stepback.buffer", 1, 2000)->setDescription("player.stepback.buffer.desc");
 +                       options->addButton("player.stepback.step")->handleKeybinds()->callback([] {
 +                           stepBack(utils::get<PlayLayer>());
 +                       });
@@ -191,3 +192,43 @@ index 0000000..2b7dccd
 +        };
 +    }
 +}
+diff --git a/src/main.cpp b/src/main.cpp
+index 9f58be0..0a36b0a 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -39,7 +39,7 @@ static void toggleMenu(keybinds::KeyEvent evt = {}) {
+ 
+ $execute {
+     geode::GameEvent(geode::GameEventType::TexturesUnloaded).listen([] {
+-        utils::purgeAllSingletons();
++        eclipse::utils::purgeAllSingletons();
+         gui::blur::cleanup();
+     #ifdef ECLIPSE_USE_FLOATING_BUTTON
+         gui::FloatingButton::get()->beginUnload();
+@@ -149,7 +149,7 @@ $on_mod(Loaded) {
+         geode::log::warn("Failed to create bitmap fonts directory {}: {}", bmfontPath, res.unwrapErr());
+     }
+ 
+-    utils::get<cocos2d::CCFileUtils>()->addSearchPath(bmfontPath.c_str());
++    eclipse::utils::get<cocos2d::CCFileUtils>()->addSearchPath(bmfontPath.c_str());
+     geode::log::info("Added bitmap fonts to search path: {}", bmfontPath);
+ 
+     // Add "Interface" tab to edit theme settings
+@@ -280,7 +280,7 @@ $on_mod(Loaded) {
+                 } else {
+                     auto oldIndex = i18n::getLanguageIndex();
+                     config::setTemp("language.index", oldIndex);
+-                    Popup::create(
++                    eclipse::Popup::create(
+                         i18n::get_("common.warning"),
+                         i18n::get_("interface.font-not-found"),
+                         i18n::get_("common.yes"),
+@@ -325,7 +325,7 @@ $on_mod(Loaded) {
+                     bool hasFoundComponent = false;
+ 
+                     for (auto& component : tab.getComponents()) {
+-                        if (utils::matchesStringFuzzy(i18n::get(component->getTitle()), input)) {
++                        if (eclipse::utils::matchesStringFuzzy(i18n::get(component->getTitle()), input)) {
+                             component->addFlag(ComponentFlags::SearchedFor);
+                             hasFoundComponent = true;
+                         } else component->removeFlag(ComponentFlags::SearchedFor);
