@@ -11,8 +11,6 @@ jobs:
   build:
     name: Build for Windows
     runs-on: windows-2022
-    permissions:
-      contents: write # needed to publish releases
 
     steps:
       - name: Keep line endings unchanged
@@ -74,8 +72,93 @@ jobs:
             ${{ github.workspace }}/output/*.geode
             ${{ github.workspace }}/output/*.geode.sha256
 
-      - name: Publish a release (main branch only)
-        if: github.ref == 'refs/heads/main'
+  ffmpeg-api:
+    # Eclipse's Internal Recorder and Auto WebM Clip encode video through the FFmpeg API mod.
+    # Its official release is for Geode 5 (and uses std::filesystem paths, while Eclipse expects asp paths),
+    # so this builds it for Geode 6.1 from a pinned commit with the patches in ffmpeg-api/patches.
+    name: Build FFmpeg API for Windows
+    runs-on: windows-2022
+
+    steps:
+      - name: Keep line endings unchanged
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Get this repository (contains the patches)
+        uses: actions/checkout@v7
+
+      - name: Download FFmpeg API and its libraries, add the Geode 6 port
+        shell: bash
+        run: |
+          set -euo pipefail
+          API_COMMIT="$(tr -d '[:space:]' < ffmpeg-api/FFMPEG_API_COMMIT)"
+          LIBS_COMMIT="$(tr -d '[:space:]' < ffmpeg-api/FFMPEG_LIBS_COMMIT)"
+          LIBS_SHA256="$(tr -d '[:space:]' < ffmpeg-api/FFMPEG_LIBS_SHA256)"
+          git clone https://git.eclipse.menu/EclipseMenu/ffmpeg-api.git ffmpeg-api-src
+          cd ffmpeg-api-src
+          if ! git -c advice.detachedHead=false checkout "$API_COMMIT"; then
+            echo "::error::FFmpeg API commit $API_COMMIT wasn't found."
+            exit 1
+          fi
+          for patch in ../ffmpeg-api/patches/*.patch; do
+            echo "Applying $(basename "$patch")"
+            if ! git apply --whitespace=nowarn "$patch"; then
+              echo "::error::$(basename "$patch") doesn't apply to FFmpeg API $API_COMMIT"
+              exit 1
+            fi
+          done
+          # prebuilt FFmpeg (with libvpx, x264, x265, aom, openh264) from Eclipse's public ffmpeg-libs repository
+          curl -fL --retry 3 -o lib.7z "https://git.eclipse.menu/EclipseMenu/ffmpeg-libs/raw/commit/$LIBS_COMMIT/lib/lib.7z"
+          echo "$LIBS_SHA256  lib.7z" | sha256sum -c -
+          7z x lib.7z -olib > /dev/null
+          rm lib.7z
+          ls lib
+
+      - name: Build the mod
+        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004 # main, 2026-11-23
+        with:
+          path: ffmpeg-api-src
+          cli: v4.0.2
+          bindings-ref: a10512ff3e6b35f42f932dea18f631657b857423 # geode-sdk/bindings main, 2026-12-06
+
+      - name: Add SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/output"
+          for file in *.geode; do
+            sha256sum "$file" > "$file.sha256"
+            cat "$file.sha256"
+          done
+
+      - name: Upload the .geode file
+        uses: actions/upload-artifact@v7
+        with:
+          name: FFmpeg-API
+          path: |
+            ${{ github.workspace }}/output/*.geode
+            ${{ github.workspace }}/output/*.geode.sha256
+
+  release:
+    name: Publish a release (main branch only)
+    if: github.ref == 'refs/heads/main'
+    needs: [build, ffmpeg-api]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # needed to publish releases
+
+    steps:
+      - name: Get this repository (for the release notes)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Get the built files
+        uses: actions/download-artifact@v7
+        with:
+          path: built
+
+      - name: Publish the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,6 +166,9 @@ jobs:
           set -euo pipefail
           TAG="build-${{ github.run_number }}"
           SHORT_SHA="${GITHUB_SHA::7}"
+          ECLIPSE=built/Eclipse-with-Jade-features
+          FFMPEG=built/FFmpeg-API
+          ls -la "$ECLIPSE" "$FFMPEG"
 
           # notes: the commits since the previous release
           PREVIOUS="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName // ""')"
@@ -93,15 +179,16 @@ jobs:
             CHANGES="$(git log -1 --format='- %s' "$GITHUB_SHA")"
             HEADER="Changes:"
           fi
-          cd "$GITHUB_WORKSPACE/output"
-          CHECKSUMS="$(cat *.geode.sha256)"
-          NOTES="$(printf '%s\n%s\n\nSee [CHANGELOG.md](https://github.com/%s/blob/%s/CHANGELOG.md) for details.\n\nSHA-256:\n```\n%s\n```\n\nAutomatic build of %s.' \
+          CHECKSUMS="$(cat "$ECLIPSE"/*.geode.sha256 "$FFMPEG"/*.geode.sha256)"
+          NOTES="$(printf '%s\n%s\n\nSee [CHANGELOG.md](https://github.com/%s/blob/%s/CHANGELOG.md) for details.\n\n`eclipse.ffmpeg-api.geode` is the FFmpeg API mod built for Geode 6. It is only needed for recording video (Internal Recorder, Auto WebM Clip): put it in the mods folder next to Eclipse.\n\nSHA-256:\n```\n%s\n```\n\nAutomatic build of %s.' \
             "$HEADER" "$CHANGES" "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$CHECKSUMS" "$SHORT_SHA")"
 
-          ls -la
-          gh release create "$TAG" *.geode *.geode.sha256 \
+          # Eclipse's files go up first: builds up to build-22 install the first .geode they find in the release
+          gh release create "$TAG" "$ECLIPSE"/*.geode "$ECLIPSE"/*.geode.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Eclipse with Jade features #${{ github.run_number }}" \
             --notes "$NOTES" \
             --latest
+          gh release upload "$TAG" "$FFMPEG"/*.geode "$FFMPEG"/*.geode.sha256 --repo "$GITHUB_REPOSITORY"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'

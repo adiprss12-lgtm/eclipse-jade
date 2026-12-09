@@ -4,20 +4,22 @@ Date: Mon, 7 Dec 2026 16:26:30 +0200
 Subject: [PATCH 13/34] Level: Attempt Replays
 
 ---
- src/hacks/Level/AttemptReplays.cpp            | 1059 +++++++++++++++++
+ src/hacks/Level/AttemptReplays.cpp            | 1512 +++++++++++++++++
  .../components/DirectoryComboComponent.hpp    |    5 +-
  src/modules/gui/components/components.cpp     |   30 +
  .../gui/components/filesystem-combo.hpp       |   18 +
  src/modules/gui/imgui/components/theme.cpp    |   52 +-
- 5 files changed, 1149 insertions(+), 15 deletions(-)
+ src/modules/recorder/recorder.cpp             |   32 +-
+ src/modules/recorder/recorder.hpp             |    9 +
+ 7 files changed, 1636 insertions(+), 22 deletions(-)
  create mode 100644 src/hacks/Level/AttemptReplays.cpp
 
 diff --git a/src/hacks/Level/AttemptReplays.cpp b/src/hacks/Level/AttemptReplays.cpp
 new file mode 100644
-index 0000000..b458307
+index 0000000..3ed1ad6
 --- /dev/null
 +++ b/src/hacks/Level/AttemptReplays.cpp
-@@ -0,0 +1,1059 @@
+@@ -0,0 +1,1512 @@
 +#include <asp/fs/fs.hpp>
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
@@ -28,20 +30,30 @@ index 0000000..b458307
 +#include <modules/gui/components/toggle.hpp>
 +#include <modules/hack/hack.hpp>
 +#include <modules/i18n/translations.hpp>
++#include <modules/recorder/DSPRecorder.hpp>
++#include <modules/recorder/recorder.hpp>
 +
++#include <Geode/binding/EndLevelLayer.hpp>
++#include <Geode/binding/FMODAudioEngine.hpp>
 +#include <Geode/binding/GameManager.hpp>
 +#include <Geode/binding/PauseLayer.hpp>
 +#include <Geode/binding/SimplePlayer.hpp>
 +#include <Geode/binding/StartPosObject.hpp>
++#include <Geode/modify/CCScheduler.hpp>
++#include <Geode/modify/EndLevelLayer.hpp>
 +#include <Geode/modify/GJBaseGameLayer.hpp>
 +#include <Geode/modify/PlayLayer.hpp>
++#include <Geode/modify/ShaderLayer.hpp>
 +#include <Geode/ui/Notification.hpp>
 +#include <Geode/utils/file.hpp>
++#include <Geode/utils/general.hpp>
 +#include <Geode/utils/string.hpp>
 +
 +#include <algorithm>
 +#include <atomic>
++#include <chrono>
 +#include <memory>
++#include <optional>
 +#include <cctype>
 +#include <charconv>
 +#include <cstring>
@@ -52,6 +64,8 @@ index 0000000..b458307
 +#include <thread>
 +
 +#ifdef GEODE_IS_WINDOWS
++
++#include <Windows.h>
 +
 +namespace eclipse::hacks::Level {
 +    // English text for this feature (used until the translations repository has these keys)
@@ -99,6 +113,30 @@ index 0000000..b458307
 +        {"level.attemptreplays.msg.imported", "Imported a replay of {0}."},
 +        {"level.attemptreplays.msg.alreadyimported", "That replay is already in the list."},
 +        {"level.attemptreplays.msg.filefailed", "Couldn't do that: {0}"},
++        {"level.attemptreplays.clip", "Auto WebM Clip"},
++        {"level.attemptreplays.clip.desc", "When an attempt ends (death or completion) at or above Clip From, the game replays it and records it as a WebM video (no sound), then copies the file so you can paste it into Discord or a folder. You watch the replay while it records; press Esc to cancel. Needs the FFmpeg API mod (eclipse.ffmpeg-api.geode from the same release)."},
++        {"level.attemptreplays.clip.from", "Clip From"},
++        {"level.attemptreplays.clip.from.desc", "Attempts that end at or above this percentage get a clip."},
++        {"level.attemptreplays.clip.maxmb", "Max Clip Size"},
++        {"level.attemptreplays.clip.maxmb.desc", "The video quality is set from the attempt's length so the file stays under this size (Discord allows 25 MB without Nitro)."},
++        {"level.attemptreplays.clip.height", "Clip Height"},
++        {"level.attemptreplays.clip.height.desc", "Video height in pixels (720 = 720p). The width follows the game window's shape."},
++        {"level.attemptreplays.clip.fps", "Clip FPS"},
++        {"level.attemptreplays.clip.fps.desc", "Frames per second of the clip. Lower is faster to make."},
++        {"level.attemptreplays.clip.make", "Make Clip of Selected"},
++        {"level.attemptreplays.clip.make.desc", "Replays the selected attempt and records it as a WebM clip (open its level first)."},
++        {"level.attemptreplays.clip.folder", "Open Clips Folder"},
++        {"level.attemptreplays.clip.folder.desc", "Opens the folder the clips are saved in (the newest 20 are kept)."},
++        {"level.attemptreplays.clip.msg.making", "Making a WebM clip: {0}% (Esc cancels)"},
++        {"level.attemptreplays.clip.msg.finishing", "Finishing the WebM clip..."},
++        {"level.attemptreplays.clip.msg.copied", "WebM clip copied ({0} MB). Paste it anywhere."},
++        {"level.attemptreplays.clip.msg.saved", "WebM clip saved ({0} MB), but it couldn't be copied. Open Clips Folder to find it."},
++        {"level.attemptreplays.clip.msg.toobig", "The clip is {0} MB, over your {1} MB limit."},
++        {"level.attemptreplays.clip.msg.cancelled", "WebM clip cancelled."},
++        {"level.attemptreplays.clip.msg.failed", "The WebM clip failed: {0}"},
++        {"level.attemptreplays.clip.msg.noffmpeg", "Auto WebM Clip needs the FFmpeg API mod (eclipse.ffmpeg-api.geode from the same release as this Eclipse build)."},
++        {"level.attemptreplays.clip.msg.busy", "Still finishing the last clip, try again in a moment."},
++        {"level.attemptreplays.clip.msg.recorder", "The Internal Recorder is recording, so no clip was made."},
 +    };
 +
 +    /// Attempt Replays: records every normal-mode attempt as movement data instead of video. Every physics
@@ -496,6 +534,16 @@ index 0000000..b458307
 +        static size_t s_playInput = 0;
 +        static int64_t s_lastTick = -1;     // the tick last recorded / applied (GD can run a tick in two halves)
 +
++        // Auto WebM Clip
++        static std::optional<Replay> s_clipQueued; // an attempt that earned a clip; recorded at the next level reset
++        static bool s_clipPending = false;  // the replay about to start gets recorded
++        static bool s_clipActive = false;   // recording frames right now
++        static bool s_clipBusy = false;     // the encoder hasn't finished the last file yet
++        static bool s_clipCapturing = false;
++        static bool s_clipCancelled = false;
++        static int s_clipTailFrames = -1;   // frames still to record after the level completes (-1 = not completed)
++        static float s_clipFps = 60.f;
++
 +        static void arNotify(std::string const& text, geode::NotificationIcon icon) {
 +            geode::Notification::create(text, icon)->show();
 +        }
@@ -539,6 +587,10 @@ index 0000000..b458307
 +            s_record.ending = ending;
 +            s_record.endPercent = ending == Ending::Completed ? 100.0 : utils::getActualProgress(pl);
 +            if (s_record.frames.size() >= 30) { // ignore instant restarts
++                bool clipWorthy = ending != Ending::Stopped
++                    && arFeatureEnabled() && config::get<bool>("level.attemptreplays.clip", false)
++                    && s_record.endPercent + 1e-6 >= config::get<float>("level.attemptreplays.clip.from", 50.f);
++                if (clipWorthy) s_clipQueued = s_record; // made when the level restarts (GD's respawn, or the end screen)
 +                arOfferGhost(s_record);
 +                saveInBackground(std::move(s_record));
 +            }
@@ -566,20 +618,10 @@ index 0000000..b458307
 +            s_recording = true;
 +        }
 +
-+        /// Loads the selected replay and restarts the level from the replay's starting point.
-+        static void arPlaySelected() {
++        /// Restarts the level from the replay's starting point and plays it (recording it as a clip if `clip`).
++        static void arPlayReplay(Replay replay, bool clip) {
 +            auto* pl = utils::get<PlayLayer>();
 +            if (!pl) return arNotify(i18n::get_("level.attemptreplays.msg.notinlevel"), geode::NotificationIcon::Warning);
-+
-+            auto path = config::get<asp::fs::Path>("level.attemptreplays.selected", asp::fs::Path());
-+            if (path.empty() || !path.exists())
-+                return arNotify(i18n::get_("level.attemptreplays.msg.noselection"), geode::NotificationIcon::Warning);
-+
-+            auto data = geode::utils::file::readBinary(path);
-+            if (!data) return arNotify(i18n::format("level.attemptreplays.msg.loadfailed", data.unwrapErr()), geode::NotificationIcon::Error);
-+            auto parsed = deserialize(data.unwrap());
-+            if (!parsed) return arNotify(i18n::format("level.attemptreplays.msg.loadfailed", parsed.unwrapErr()), geode::NotificationIcon::Error);
-+            auto replay = std::move(parsed).unwrap();
 +
 +            if (replay.levelKey != levelKey(pl->m_level))
 +                return arNotify(i18n::format("level.attemptreplays.msg.otherlevel", replay.levelName), geode::NotificationIcon::Warning);
@@ -604,6 +646,7 @@ index 0000000..b458307
 +            arStopPlayback();
 +            s_play = std::move(replay);
 +            s_playPending = true;
++            s_clipPending = clip;
 +
 +            if (gui::Engine::get().isToggled()) gui::Engine::get().toggle(); // close the menu
 +
@@ -618,7 +661,33 @@ index 0000000..b458307
 +            if (pl->m_startPosObject != startPos) pl->switchToStartPosObject(startPos);
 +            if (s_playPending) pl->resetLevel(); // switching didn't restart the level (same StartPos)
 +
-+            arNotify(i18n::format("level.attemptreplays.msg.playing", fmt::format("{:.2f}", s_play.endPercent)), geode::NotificationIcon::None);
++            if (!clip && s_playing)
++                arNotify(i18n::format("level.attemptreplays.msg.playing", fmt::format("{:.2f}", s_play.endPercent)), geode::NotificationIcon::None);
++        }
++
++        static std::optional<Replay> arLoadSelected() {
++            auto path = config::get<asp::fs::Path>("level.attemptreplays.selected", asp::fs::Path());
++            if (path.empty() || !path.exists()) {
++                arNotify(i18n::get_("level.attemptreplays.msg.noselection"), geode::NotificationIcon::Warning);
++                return std::nullopt;
++            }
++            auto data = geode::utils::file::readBinary(path);
++            if (!data) {
++                arNotify(i18n::format("level.attemptreplays.msg.loadfailed", data.unwrapErr()), geode::NotificationIcon::Error);
++                return std::nullopt;
++            }
++            auto parsed = deserialize(data.unwrap());
++            if (!parsed) {
++                arNotify(i18n::format("level.attemptreplays.msg.loadfailed", parsed.unwrapErr()), geode::NotificationIcon::Error);
++                return std::nullopt;
++            }
++            return std::move(parsed).unwrap();
++        }
++
++        /// Loads the selected replay and restarts the level from the replay's starting point.
++        static void arPlaySelected() {
++            if (!utils::get<PlayLayer>()) return arNotify(i18n::get_("level.attemptreplays.msg.notinlevel"), geode::NotificationIcon::Warning);
++            if (auto replay = arLoadSelected()) arPlayReplay(std::move(*replay), false);
 +        }
 +
 +        static void arDeleteSelected() {
@@ -828,6 +897,289 @@ index 0000000..b458307
 +            );
 +        }
 +
++        /* ---------- Auto WebM Clip ---------- */
++        // A clip is made by playing the attempt back (like Play Selected) while the Internal Recorder's
++        // machinery renders every frame into a VP8 WebM through the FFmpeg API mod. Each game update is
++        // exactly one video frame (the replay still puts the player on the recorded path every tick),
++        // so a clip takes about as long as the encoder needs, not the attempt's real length.
++
++        constexpr float CLIP_TAIL_SECONDS = 2.5f; // recorded after a completion (the level complete effect)
++        constexpr size_t CLIPS_KEPT = 20;
++
++        static recorder::Recorder s_clipRecorder;
++        static geode::Notification* s_clipNotice = nullptr; // retained while shown
++        static cocos2d::CCSize s_clipOldScale, s_clipNewScale;
++        static bool s_clipWasMuted = false;
++        static std::chrono::steady_clock::time_point s_clipNoticeTime;
++
++        static asp::fs::Path clipsDir() {
++            return geode::Mod::get()->getSaveDir() / "attempt-clips";
++        }
++
++        static FMOD::ChannelGroup* arMasterGroup() {
++            FMOD::ChannelGroup* master = nullptr;
++            if (auto* engine = utils::get<FMODAudioEngine>(); engine && engine->m_system)
++                engine->m_system->getMasterChannelGroup(&master);
++            return master;
++        }
++
++        /// Puts the file on the clipboard the way Explorer's "Copy" does, so it can be pasted as a file.
++        static bool arCopyFileToClipboard(asp::fs::Path const& path) {
++            auto wide = path.native();
++            std::ranges::replace(wide, L'/', L'\\');
++
++            struct DropFiles { // DROPFILES from shlobj_core.h (not included: it pulls in all of COM)
++                DWORD pFiles;
++                POINT pt;
++                BOOL fNC;
++                BOOL fWide;
++            };
++            static_assert(sizeof(DropFiles) == 20);
++
++            size_t bytes = sizeof(DropFiles) + (wide.size() + 2) * sizeof(wchar_t); // list ends with two NULs
++            HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
++            if (!mem) return false;
++            auto* drop = static_cast<DropFiles*>(GlobalLock(mem));
++            if (!drop) {
++                GlobalFree(mem);
++                return false;
++            }
++            drop->pFiles = sizeof(DropFiles);
++            drop->fWide = TRUE;
++            std::memcpy(reinterpret_cast<char*>(drop) + sizeof(DropFiles), wide.data(), wide.size() * sizeof(wchar_t));
++            GlobalUnlock(mem);
++
++            // the clipboard needs an owner window, or SetClipboardData fails
++            HWND owner = WindowFromDC(wglGetCurrentDC());
++            if (!owner) owner = GetActiveWindow();
++            if (!OpenClipboard(owner)) {
++                GlobalFree(mem);
++                return false;
++            }
++            EmptyClipboard();
++            bool ok = SetClipboardData(CF_HDROP, mem) != nullptr;
++            if (!ok) GlobalFree(mem);
++
++            // tell Explorer it's a copy, not a cut
++            if (ok) {
++                if (UINT effectFormat = RegisterClipboardFormatW(L"Preferred DropEffect")) {
++                    if (HGLOBAL effect = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
++                        if (auto* value = static_cast<DWORD*>(GlobalLock(effect))) {
++                            *value = 1; // DROPEFFECT_COPY
++                            GlobalUnlock(effect);
++                            if (!SetClipboardData(effectFormat, effect)) GlobalFree(effect);
++                        } else {
++                            GlobalFree(effect);
++                        }
++                    }
++                }
++            }
++            CloseClipboard();
++            return ok;
++        }
++
++        /// Keeps the newest CLIPS_KEPT clips.
++        static void arPruneClips() {
++            auto iter = asp::fs::iterDir(clipsDir());
++            if (!iter) return;
++            std::vector<FileInfo> clips;
++            for (auto item : iter.unwrap()) {
++                if (!item) continue;
++                auto const& path = item.unwrap().path;
++                if (path.extension() != "webm") continue;
++                if (auto info = parseFileName(path)) clips.push_back(std::move(*info));
++            }
++            if (clips.size() <= CLIPS_KEPT) return;
++            std::ranges::sort(clips, [](FileInfo const& a, FileInfo const& b) { return a.stamp > b.stamp; });
++            for (size_t i = CLIPS_KEPT; i < clips.size(); ++i) (void) asp::fs::remove(clips[i].path);
++        }
++
++        static void arClipHideNotice() {
++            if (!s_clipNotice) return;
++            s_clipNotice->hide();
++            s_clipNotice->release();
++            s_clipNotice = nullptr;
++        }
++
++        static void arClipSetNotice(std::string const& text) {
++            if (!s_clipNotice) {
++                s_clipNotice = geode::Notification::create(text, geode::NotificationIcon::Loading, 0.f);
++                s_clipNotice->retain();
++                s_clipNotice->show();
++            } else {
++                s_clipNotice->setString(text);
++            }
++        }
++
++        /// The encoder finished writing the file (main thread).
++        static void arClipFinished(asp::fs::Path path, bool ok) {
++            s_clipBusy = false;
++            arClipHideNotice();
++
++            if (s_clipCancelled || !ok) {
++                (void) asp::fs::remove(path);
++                if (s_clipCancelled) arNotify(i18n::get_("level.attemptreplays.clip.msg.cancelled"), geode::NotificationIcon::None);
++                return;
++            }
++
++            double sizeMB = 0.0;
++            if (auto data = geode::utils::file::readBinary(path)) sizeMB = data.unwrap().size() / 1'000'000.0;
++            auto sizeText = fmt::format("{:.1f}", sizeMB);
++
++            if (arCopyFileToClipboard(path))
++                arNotify(i18n::format("level.attemptreplays.clip.msg.copied", sizeText), geode::NotificationIcon::Success);
++            else
++                arNotify(i18n::format("level.attemptreplays.clip.msg.saved", sizeText), geode::NotificationIcon::Warning);
++
++            double maxMB = config::get<float>("level.attemptreplays.clip.maxmb", 25.f);
++            if (sizeMB > maxMB)
++                arNotify(i18n::format("level.attemptreplays.clip.msg.toobig", sizeText, fmt::format("{:.0f}", maxMB)), geode::NotificationIcon::Warning);
++
++            arPruneClips();
++        }
++
++        /// Stops recording; the encoder then finishes the file in the background (keep = false deletes it).
++        static void arClipStop(bool keep) {
++            if (!s_clipActive) return;
++            s_clipActive = false;
++            s_clipCancelled = !keep;
++            s_clipTailFrames = -1;
++            s_clipRecorder.stop();
++
++            config::setTemp("level.attemptreplays.clip.rendering", false);
++            if (auto* master = arMasterGroup()) master->setMute(s_clipWasMuted);
++            if (keep) arClipSetNotice(i18n::get_("level.attemptreplays.clip.msg.finishing"));
++        }
++
++        /// Stops the clip and the replay it records, and gives the player a fresh attempt.
++        static void arClipCancel() {
++            arClipStop(false);
++            arStopPlayback();
++            geode::queueInMainThread([] {
++                if (auto* pl = utils::get<PlayLayer>()) pl->resetLevel();
++            });
++        }
++
++        /// Starts recording the replay that's just started playing (called right after the level reset).
++        static bool arClipBegin(PlayLayer* pl) {
++            if (s_clipBusy) {
++                arNotify(i18n::get_("level.attemptreplays.clip.msg.busy"), geode::NotificationIcon::Warning);
++                return false;
++            }
++            if (DSPRecorder::get()->isRecording()) {
++                arNotify(i18n::get_("level.attemptreplays.clip.msg.recorder"), geode::NotificationIcon::Warning);
++                return false;
++            }
++            auto codecs = recorder::Recorder::getAvailableCodecs();
++            if (std::ranges::find(codecs, "libvpx") == codecs.end()) {
++                arNotify(i18n::get_("level.attemptreplays.clip.msg.noffmpeg"), geode::NotificationIcon::Error);
++                return false;
++            }
++            if (s_play.frames.empty()) return false;
++
++            auto dir = clipsDir();
++            if (!dir.exists()) {
++                if (auto res = asp::fs::createDirAll(dir); !res) {
++                    arNotify(i18n::format("level.attemptreplays.clip.msg.failed", res.unwrapErr()), geode::NotificationIcon::Error);
++                    return false;
++                }
++            }
++
++            // size: pick the bitrate so the whole clip fits the limit (90%, the encoder can overshoot a bit)
++            double tps = std::max(utils::getTPS(), 1.0);
++            double seconds = (s_play.frames.back().tick - s_play.frames.front().tick) / tps
++                + (s_play.ending == Ending::Completed ? CLIP_TAIL_SECONDS : 1.0);
++            double maxMB = std::clamp<double>(config::get<float>("level.attemptreplays.clip.maxmb", 25.f), 1.0, 10'000.0);
++            double bitrate = std::clamp(maxMB * 1'000'000.0 * 8.0 * 0.9 / std::max(seconds, 1.0), 150'000.0, 12'000'000.0);
++
++            int height = std::clamp(config::get<int>("level.attemptreplays.clip.height", 720), 144, 2160) & ~1;
++            auto* view = utils::get<cocos2d::CCEGLView>();
++            auto design = view->getDesignResolutionSize();
++            float aspect = design.height > 0.f ? design.width / design.height : 16.f / 9.f;
++            int width = static_cast<int>(std::round(height * aspect / 2.f)) * 2;
++            s_clipFps = static_cast<float>(std::clamp(config::get<int>("level.attemptreplays.clip.fps", 60), 10, 240));
++
++            auto name = fileName(s_play);
++            name = name.substr(0, name.size() - 4) + ".webm"; // ".ejr" -> ".webm"
++            auto path = dir / name;
++
++            auto& settings = s_clipRecorder.m_renderSettings;
++            settings.m_codec = "libvpx"; // VP8: the fastest WebM encoder in FFmpeg API
++            settings.m_bitrate = static_cast<int64_t>(bitrate);
++            settings.m_fps = static_cast<uint16_t>(s_clipFps);
++            settings.m_width = width;
++            settings.m_height = height;
++            settings.m_outputFile = path;
++            settings.m_hardwareAccelerationType = ffmpeg::HardwareAccelerationType::NONE;
++            settings.m_colorspaceFilters = "";
++            settings.m_doVerticalFlip = false;
++
++            s_clipRecorder.setAudioEnabled(false); // WebM can't hold FFmpeg API's AAC audio
++            s_clipRecorder.setCallback([](std::string const& error) {
++                geode::queueInMainThread([error] {
++                    arNotify(i18n::format("level.attemptreplays.clip.msg.failed", error), geode::NotificationIcon::Error);
++                });
++            });
++            s_clipRecorder.setFinishedCallback([path](bool ok) {
++                geode::queueInMainThread([path, ok] { arClipFinished(path, ok); });
++            });
++
++            // render at the clip's size (same as the Internal Recorder: only the pixel scale changes)
++            s_clipOldScale = {view->m_fScaleX, view->m_fScaleY};
++            auto retina = geode::utils::getDisplayFactor();
++            s_clipNewScale = {width / design.width / retina, height / design.height / retina};
++
++            // the game runs at the encoder's pace while recording, so the music would be a mess
++            if (auto* master = arMasterGroup()) {
++                master->getMute(&s_clipWasMuted);
++                master->setMute(true);
++            }
++            config::setTemp("level.attemptreplays.clip.rendering", true); // Low FPS Pause leaves it alone
++
++            s_clipCancelled = false;
++            s_clipTailFrames = -1;
++            s_clipBusy = true;
++            s_clipActive = true;
++            s_clipRecorder.start();
++
++            s_clipNoticeTime = std::chrono::steady_clock::now();
++            arClipSetNotice(i18n::format("level.attemptreplays.clip.msg.making", 0));
++            geode::log::info("Attempt Replays: recording a {}x{} {}fps clip at {} kbps to {}", width, height, s_clipFps, static_cast<int>(bitrate / 1000), path);
++            return true;
++        }
++
++        /// Records one frame (called once per game update while a clip is recorded).
++        static void arClipCaptureFrame(PlayLayer* pl) {
++            s_clipCapturing = true;
++            s_clipRecorder.captureFrame();
++            s_clipCapturing = false;
++
++            if (s_clipTailFrames > 0 && --s_clipTailFrames == 0) {
++                arClipStop(true);
++                return;
++            }
++
++            auto now = std::chrono::steady_clock::now();
++            if (now - s_clipNoticeTime < std::chrono::milliseconds(250) || s_play.frames.empty()) return;
++            s_clipNoticeTime = now;
++            double first = s_play.frames.front().tick, last = s_play.frames.back().tick;
++            double done = last > first ? (pl->m_gameState.m_currentProgress - first) / (last - first) : 1.0;
++            int percent = static_cast<int>(std::clamp(done, 0.0, 1.0) * 100.0);
++            arClipSetNotice(i18n::format("level.attemptreplays.clip.msg.making", percent));
++        }
++
++        static void arMakeClipOfSelected() {
++            if (!utils::get<PlayLayer>()) return arNotify(i18n::get_("level.attemptreplays.msg.notinlevel"), geode::NotificationIcon::Warning);
++            if (s_clipActive || s_clipBusy) return arNotify(i18n::get_("level.attemptreplays.clip.msg.busy"), geode::NotificationIcon::Warning);
++            if (auto replay = arLoadSelected()) arPlayReplay(std::move(*replay), true);
++        }
++
++        static void arOpenClipsFolder() {
++            auto dir = clipsDir();
++            if (!dir.exists()) (void) asp::fs::createDirAll(dir);
++            geode::utils::file::openFolder(dir);
++        }
++
 +        class $hack(AttemptReplays) {
 +            void init() override {
 +                config::setIfEmpty("level.attemptreplays", false);
@@ -836,6 +1188,11 @@ index 0000000..b458307
 +                config::setIfEmpty("level.attemptreplays.maxperlevel", 10);
 +                config::setIfEmpty("level.attemptreplays.ghost", false);
 +                config::setIfEmpty<std::string>("level.attemptreplays.ghost.pinned", "");
++                config::setIfEmpty("level.attemptreplays.clip", false);
++                config::setIfEmpty("level.attemptreplays.clip.from", 50.f);
++                config::setIfEmpty("level.attemptreplays.clip.maxmb", 25.f);
++                config::setIfEmpty("level.attemptreplays.clip.height", 720);
++                config::setIfEmpty("level.attemptreplays.clip.fps", 60);
 +
 +                auto tab = gui::MenuTab::find("tab.level");
 +                tab->addToggle("level.attemptreplays")
@@ -853,6 +1210,7 @@ index 0000000..b458307
 +                       options->addButton("level.attemptreplays.stop")
 +                              ->setDescription()
 +                              ->callback([] {
++                                  if (s_clipActive) return arClipCancel();
 +                                  if (s_playing || s_playPending) {
 +                                      arStopPlayback();
 +                                      arNotify(i18n::get_("level.attemptreplays.msg.stopped"), geode::NotificationIcon::None);
@@ -873,6 +1231,15 @@ index 0000000..b458307
 +                              });
 +                       options->addButton("level.attemptreplays.ghost.pin")->setDescription()->callback(arPinSelectedGhost);
 +                       options->addButton("level.attemptreplays.ghost.unpin")->setDescription()->callback(arUnpinGhost);
++                       options->addToggle("level.attemptreplays.clip")->setDescription()->handleKeybinds();
++                       options->addInputFloat("level.attemptreplays.clip.from", 0.f, 100.f, "%.0f%%")->setDescription();
++                       options->addInputFloat("level.attemptreplays.clip.maxmb", 1.f, 10000.f, "%.0f MB")->setDescription();
++                       options->addInputInt("level.attemptreplays.clip.height", 144, 2160)
++                              ->setDescription("level.attemptreplays.clip.height.desc");
++                       options->addInputInt("level.attemptreplays.clip.fps", 10, 240)
++                              ->setDescription("level.attemptreplays.clip.fps.desc");
++                       options->addButton("level.attemptreplays.clip.make")->setDescription()->callback(arMakeClipOfSelected);
++                       options->addButton("level.attemptreplays.clip.folder")->setDescription()->callback(arOpenClipsFolder);
 +                       options->addToggle("level.attemptreplays.autodelete")
 +                              ->setDescription()
 +                              ->callback([](bool enabled) { if (enabled) cleanUpInBackground(); });
@@ -906,7 +1273,7 @@ index 0000000..b458307
 +
 +            void arUpdateGhostIcon() {
 +                auto fields = m_fields.self();
-+                bool show = arGhostEnabled() && s_hasGhost && !s_ghost.frames.empty() && m_player1 && !m_hasCompletedLevel;
++                bool show = arGhostEnabled() && s_hasGhost && !s_ghost.frames.empty() && m_player1 && !m_hasCompletedLevel && !s_clipActive;
 +
 +                if (!fields->m_ghostIcon) {
 +                    if (!show) return;
@@ -945,7 +1312,29 @@ index 0000000..b458307
 +            }
 +
 +            void resetLevel() override {
++                if (s_clipActive) arClipStop(true); // the recorded attempt is over (its death)
 +                if (s_recording) arFinishRecording(this, Ending::Stopped); // restarted mid-attempt
++
++                // an attempt earned a clip: this restart (GD's respawn, or Replay on the end screen) plays it back
++                if (s_clipQueued && !s_playPending) {
++                    auto replay = std::move(*s_clipQueued);
++                    s_clipQueued.reset();
++                    uint8_t hasStartPos = m_startPosObject ? 1 : 0;
++                    float sx = hasStartPos ? m_startPosObject->getPositionX() : 0.f;
++                    float sy = hasStartPos ? m_startPosObject->getPositionY() : 0.f;
++                    if (s_clipBusy) {
++                        arNotify(i18n::get_("level.attemptreplays.clip.msg.busy"), geode::NotificationIcon::Warning);
++                    } else if (!m_isPracticeMode && arSameStart(replay, hasStartPos, sx, sy)) {
++                        arStopPlayback();
++                        s_play = std::move(replay);
++                        s_playPending = true;
++                        s_clipPending = true;
++                    } else {
++                        // restarting somewhere else (e.g. the end screen went back to the start): switch over first
++                        auto shared = std::make_shared<Replay>(std::move(replay));
++                        geode::queueInMainThread([shared] { arPlayReplay(std::move(*shared), true); });
++                    }
++                }
 +
 +                PlayLayer::resetLevel();
 +
@@ -957,6 +1346,11 @@ index 0000000..b458307
 +                    s_lastTick = -1;
 +                } else if (s_playing) {
 +                    arStopPlayback(); // the replay's attempt is over
++                }
++
++                if (s_clipPending) {
++                    s_clipPending = false;
++                    if (s_playing && !arClipBegin(this)) arStopPlayback(); // no clip: play normally instead
 +                }
 +
 +                arStartRecording(this);
@@ -977,6 +1371,8 @@ index 0000000..b458307
 +
 +            void levelComplete() {
 +                if (s_recording) arFinishRecording(this, Ending::Completed);
++                if (s_clipActive && s_clipTailFrames < 0) // keep the level complete effect in the clip
++                    s_clipTailFrames = std::max(1, static_cast<int>(CLIP_TAIL_SECONDS * s_clipFps));
 +
 +                bool original = m_isTestMode;
 +                if (s_playing) m_isTestMode = true;
@@ -987,9 +1383,62 @@ index 0000000..b458307
 +
 +            void onQuit() {
 +                if (s_recording) arFinishRecording(this, Ending::Stopped);
++                s_clipQueued.reset();
++                s_clipPending = false;
++                arClipStop(false);
 +                arStopPlayback();
 +                arForgetGhost();
 +                PlayLayer::onQuit();
++            }
++
++            void pauseGame(bool unfocused) {
++                if (s_clipActive) {
++                    if (unfocused) return; // keep recording while you're in another window
++                    return arClipCancel(); // Esc cancels the clip
++                }
++                PlayLayer::pauseGame(unfocused);
++            }
++        };
++
++        /// Completed attempts: the clip starts from the end screen, like pressing its Replay button.
++        class $modify(AttemptReplaysELLHook, EndLevelLayer) {
++            void showLayer(bool instant) override {
++                EndLevelLayer::showLayer(instant);
++                if (!s_clipQueued) return;
++                geode::Ref<EndLevelLayer> layer(this);
++                geode::queueInMainThread([layer] {
++                    if (!s_clipQueued || !layer->getParent()) return;
++                    layer->onReplay(nullptr);
++                    layer->setVisible(false); // in case it animates out over the first frames
++                });
++            }
++        };
++
++        /// While a clip is recorded, every game update is exactly one clip frame.
++        class $modify(AttemptReplaysSchedulerHook, cocos2d::CCScheduler) {
++            static void onModify(auto& self) {
++                // after everything else that changes the frame time (Lock Delta, Speedhack, Internal Recorder)
++                SAFE_SET_PRIO("cocos2d::CCScheduler::update", SAFE_HOOK_PRIORITY + 2);
++            }
++
++            void update(float dt) override {
++                if (!s_clipActive) return CCScheduler::update(dt);
++                auto* view = utils::get<cocos2d::CCEGLView>();
++                view->m_fScaleX = s_clipNewScale.width;
++                view->m_fScaleY = s_clipNewScale.height;
++                CCScheduler::update(1.f / s_clipFps);
++                view->m_fScaleX = s_clipOldScale.width;
++                view->m_fScaleY = s_clipOldScale.height;
++            }
++        };
++
++        /// Shader effects come out upside down in the captured frame otherwise (same as the Internal Recorder).
++        class $modify(AttemptReplaysShaderHook, ShaderLayer) {
++            void visit() {
++                if (!s_clipCapturing) return ShaderLayer::visit();
++                setScaleY(-1);
++                ShaderLayer::visit();
++                setScaleY(1);
 +            }
 +        };
 +
@@ -997,6 +1446,12 @@ index 0000000..b458307
 +            bool arIsThePlayLayer() {
 +                auto* pl = utils::get<PlayLayer>();
 +                return pl && static_cast<GJBaseGameLayer*>(pl) == this;
++            }
++
++            void update(float dt) override {
++                if (s_clipActive && m_gameState.m_currentProgress > 0 && this->arIsThePlayLayer())
++                    arClipCaptureFrame(utils::get<PlayLayer>());
++                GJBaseGameLayer::update(dt);
 +            }
 +
 +            /// Runs at the start of every physics tick: record the players, or put them on the recorded path.
@@ -1273,3 +1728,123 @@ index 57b9269..d1cf963 100644
      }
  
      void Theme::visitSlider(SliderComponent* slider) const {
+diff --git a/src/modules/recorder/recorder.cpp b/src/modules/recorder/recorder.cpp
+index 897fc78..0acd16c 100644
+--- a/src/modules/recorder/recorder.cpp
++++ b/src/modules/recorder/recorder.cpp
+@@ -35,7 +35,7 @@ namespace eclipse::recorder {
+ 
+         m_recording = true;
+ 
+-        DSPRecorder::get()->start();
++        if (m_withAudio) DSPRecorder::get()->start();
+ 
+         utils::get<cocos2d::CCDirector>()->m_pProjectionDelegate = new ProjectionDelegate();
+         std::thread(&Recorder::recordThread, this).detach();
+@@ -50,7 +50,7 @@ namespace eclipse::recorder {
+         m_frameReady.set(true);
+ 
+         m_renderTexture.end();
+-        DSPRecorder::get()->stop();
++        if (m_withAudio) DSPRecorder::get()->stop();
+ 
+         auto director = utils::get<cocos2d::CCDirector>();
+         if (auto& delegate = utils::get<cocos2d::CCDirector>()->m_pProjectionDelegate) {
+@@ -81,12 +81,17 @@ namespace eclipse::recorder {
+         geode::utils::thread::setName("Eclipse Recorder Thread");
+         geode::log::debug("Recorder thread started.");
+ 
++        bool failed = false;
++        auto finished = [this, &failed](bool ok) {
++            if (m_finished) m_finished(ok && !failed);
++        };
++
+         ffmpeg::Recorder ffmpegRecorder;
+         if (!ffmpegRecorder.isValid()) {
+             stop();
+             m_callback("Failed to initialize ffmpeg recorder.");
+             geode::log::debug("Recorder thread stopped.");
+-            return;
++            return finished(false);
+         }
+ 
+         auto res = ffmpegRecorder.init(m_renderSettings);
+@@ -96,7 +101,7 @@ namespace eclipse::recorder {
+             ffmpegRecorder.stop();
+             m_frameReady.set(false); // unlock the main thread if it's waiting
+             geode::log::debug("Recorder thread stopped.");
+-            return;
++            return finished(false);
+         }
+ 
+         // wait for the first frame
+@@ -111,6 +116,7 @@ namespace eclipse::recorder {
+                 res = ffmpegRecorder.writeFrame(m_currentFrame);
+                 if (res.isErr()) {
+                     m_callback(res.unwrapErr());
++                    failed = true;
+ 
+                     // stop recording if an error occurred
+                     this->stop();
+@@ -129,19 +135,31 @@ namespace eclipse::recorder {
+ 
+         ffmpegRecorder.stop();
+ 
++        if (!m_withAudio) return finished(true);
++
+         DSPRecorder::get()->stop();
+         auto data = DSPRecorder::get()->getData();
+ 
+         asp::fs::Path tempPath = m_renderSettings.m_outputFile.parent().value() / "music.mp4";
+ 
+         res = ffmpeg::AudioMixer::mixVideoRaw(m_renderSettings.m_outputFile, data, tempPath);
+-        if (res.isErr()) return m_callback(res.unwrapErr());
++        if (res.isErr()) {
++            m_callback(res.unwrapErr());
++            return finished(false);
++        }
+ 
+         auto res1 = asp::fs::remove(m_renderSettings.m_outputFile);
+-        if (res1.isErr()) return m_callback(fmt::format("Failed to remove old video file: {}", res1.unwrapErr()));
++        if (res1.isErr()) {
++            m_callback(fmt::format("Failed to remove old video file: {}", res1.unwrapErr()));
++            return finished(false);
++        }
+ 
+         auto res2 = asp::fs::rename(tempPath, m_renderSettings.m_outputFile);
+-        if (res2.isErr()) return m_callback(fmt::format("Failed to rename temporary video file: {}", res2.unwrapErr()));
++        if (res2.isErr()) {
++            m_callback(fmt::format("Failed to rename temporary video file: {}", res2.unwrapErr()));
++            return finished(false);
++        }
++        finished(true);
+     }
+ 
+     std::vector<std::string> Recorder::getAvailableCodecs() {
+diff --git a/src/modules/recorder/recorder.hpp b/src/modules/recorder/recorder.hpp
+index 8715cb4..ec78dc2 100644
+--- a/src/modules/recorder/recorder.hpp
++++ b/src/modules/recorder/recorder.hpp
+@@ -19,6 +19,13 @@ namespace eclipse::recorder {
+ 
+         void setCallback(Function<void(std::string const&)>&& callback) { m_callback = std::move(callback); }
+ 
++        /// @brief Record the game's sound too (default). Without it the video file is left as encoded (no audio mixing),
++        /// which also allows containers that can't hold AAC audio, like WebM.
++        void setAudioEnabled(bool enabled) { m_withAudio = enabled; }
++
++        /// @brief Called on the recording thread once the output file is finished (true) or recording failed (false).
++        void setFinishedCallback(Function<void(bool)>&& callback) { m_finished = std::move(callback); }
++
+         static std::vector<std::string> getAvailableCodecs();
+ 
+     public:
+@@ -35,5 +42,7 @@ namespace eclipse::recorder {
+         uint64_t m_recordingDuration = 0;
+ 
+         Function<void(std::string const&)> m_callback;
++        Function<void(bool)> m_finished;
++        bool m_withAudio = true;
+     };
+ };
+\ No newline at end of file

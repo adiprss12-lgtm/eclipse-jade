@@ -4,16 +4,16 @@ Date: Mon, 7 Dec 2026 16:26:29 +0200
 Subject: [PATCH 02/34] Global: Auto Update from GitHub releases
 
 ---
- src/hacks/Global/JadeUpdater.cpp | 342 +++++++++++++++++++++++++++++++
- 1 file changed, 342 insertions(+)
+ src/hacks/Global/JadeUpdater.cpp | 350 +++++++++++++++++++++++++++++++
+ 1 file changed, 350 insertions(+)
  create mode 100644 src/hacks/Global/JadeUpdater.cpp
 
 diff --git a/src/hacks/Global/JadeUpdater.cpp b/src/hacks/Global/JadeUpdater.cpp
 new file mode 100644
-index 0000000..19fe7f2
+index 0000000..830189a
 --- /dev/null
 +++ b/src/hacks/Global/JadeUpdater.cpp
-@@ -0,0 +1,342 @@
+@@ -0,0 +1,350 @@
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
 +#include <modules/gui/components/button.hpp>
@@ -165,10 +165,18 @@ index 0000000..19fe7f2
 +        if (release.build <= 0) return geode::Err(fmt::format("unexpected release tag \"{}\"", tag));
 +
 +        GEODE_UNWRAP_INTO(auto assets, json["assets"].asArray());
++        // releases can hold other mods too (eclipse.ffmpeg-api.geode): take this mod's file,
++        // or the first .geode if none has this mod's name (older releases)
++        std::string const ownName = std::string(geode::Mod::get()->getID()) + ".geode";
++        bool hasOwn = false;
++        for (auto const& asset : assets) {
++            if (asset["name"].asString().unwrapOr(std::string()) == ownName) hasOwn = true;
++        }
 +        std::string geodeName;
 +        for (auto const& asset : assets) {
 +            auto name = asset["name"].asString().unwrapOr(std::string());
 +            if (!name.ends_with(".geode")) continue;
++            if (hasOwn && name != ownName) continue;
 +            GEODE_UNWRAP_INTO(auto url, asset["browser_download_url"].asString());
 +            release.url = std::move(url);
 +            release.digest = jadeParseHash(asset["digest"].asString().unwrapOr(std::string()));

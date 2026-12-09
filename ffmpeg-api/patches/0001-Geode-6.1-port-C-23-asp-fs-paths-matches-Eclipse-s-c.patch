@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 17:03:39 +0200
+Subject: [PATCH] Geode 6.1 port: C++23, asp::fs paths (matches Eclipse's copy
+ of the API headers)
+
+---
+ CMakeLists.txt              | 2 +-
+ include/audio_mixer.hpp     | 5 +++--
+ include/events.hpp          | 8 ++++----
+ include/render_settings.hpp | 3 ++-
+ mod.json                    | 4 ++--
+ src/audio_mixer.cpp         | 4 ++--
+ 6 files changed, 14 insertions(+), 12 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 606e45b..56009cc 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ cmake_minimum_required(VERSION 3.21)
+-set(CMAKE_CXX_STANDARD 20)
++set(CMAKE_CXX_STANDARD 23)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64")
+ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+diff --git a/include/audio_mixer.hpp b/include/audio_mixer.hpp
+index 969ee77..68a4482 100644
+--- a/include/audio_mixer.hpp
++++ b/include/audio_mixer.hpp
+@@ -5,6 +5,7 @@
+ #include <Geode/Result.hpp>
+ 
+ #include <filesystem>
++#include <asp/fs/Path.hpp>
+ 
+ BEGIN_FFMPEG_NAMESPACE_V
+ 
+@@ -27,7 +28,7 @@ public:
+      * @warning The audio file is expected to contain stereo (dual-channel) audio. Using other formats might lead to unexpected results.
+      * @warning The video file is expected to contain a single video stream. Only the first video stream will be copied.
+      */
+-    static geode::Result<> mixVideoAudio(const std::filesystem::path& videoFile, const std::filesystem::path& audioFile, const std::filesystem::path& outputMp4File);
++    static geode::Result<> mixVideoAudio(asp::fs::PathView videoFile, asp::fs::PathView audioFile, asp::fs::PathView outputMp4File);
+ 
+     /**
+      * @brief Mixes a video file and raw audio data into a single MP4 output.
+@@ -42,7 +43,7 @@ public:
+      * @warning The raw audio data is expected to be stereo (dual-channel). Using mono or multi-channel audio might lead to issues.
+      * @warning The video file is expected to contain a single video stream. Only the first video stream will be copied.
+      */
+-    static geode::Result<> mixVideoRaw(const std::filesystem::path& videoFile, std::span<float> raw, const std::filesystem::path &outputMp4File);
++    static geode::Result<> mixVideoRaw(asp::fs::PathView videoFile, std::span<float> raw, asp::fs::PathView outputMp4File);
+ };
+ 
+ END_FFMPEG_NAMESPACE_V
+\ No newline at end of file
+diff --git a/include/events.hpp b/include/events.hpp
+index 37aa5a8..f37a664 100644
+--- a/include/events.hpp
++++ b/include/events.hpp
+@@ -13,8 +13,8 @@ namespace impl {
+     using StopRecorder_t = void(*)(void*);
+     using WriteFrame_t = geode::Result<>(*)(void*, std::span<uint8_t const>);
+     using GetAvailableCodecs_t = std::vector<std::string>(*)();
+-    using MixVideoAudio_t = geode::Result<>(*)(const std::filesystem::path&, const std::filesystem::path&, const std::filesystem::path&);
+-    using MixVideoRaw_t = geode::Result<>(*)(const std::filesystem::path&, std::span<float>, const std::filesystem::path&);
++    using MixVideoAudio_t = geode::Result<>(*)(asp::fs::PathView, asp::fs::PathView, asp::fs::PathView);
++    using MixVideoRaw_t = geode::Result<>(*)(asp::fs::PathView, std::span<float>, asp::fs::PathView);
+ 
+     struct VTable {
+         CreateRecorder_t createRecorder = nullptr;
+@@ -152,7 +152,7 @@ public:
+      * @warning The audio file is expected to contain stereo (dual-channel) audio. Using other formats might lead to unexpected results.
+      * @warning The video file is expected to contain a single video stream. Only the first video stream will be copied.
+      */
+-    static geode::Result<> mixVideoAudio(std::filesystem::path const& videoFile, std::filesystem::path const& audioFile, std::filesystem::path const& outputMp4File) {
++    static geode::Result<> mixVideoAudio(asp::fs::PathView videoFile, asp::fs::PathView audioFile, asp::fs::PathView outputMp4File) {
+         auto& vtable = impl::getVTable();
+         if (!vtable.mixVideoAudio) {
+             return geode::Err("FFmpeg API is not available.");
+@@ -173,7 +173,7 @@ public:
+      * @warning The raw audio data is expected to be stereo (dual-channel). Using mono or multi-channel audio might lead to issues.
+      * @warning The video file is expected to contain a single video stream. Only the first video stream will be copied.
+      */
+-    static geode::Result<> mixVideoRaw(std::filesystem::path const& videoFile, std::span<float> raw, std::filesystem::path const& outputMp4File) {
++    static geode::Result<> mixVideoRaw(asp::fs::PathView videoFile, std::span<float> raw, asp::fs::PathView outputMp4File) {
+         auto& vtable = impl::getVTable();
+         if (!vtable.mixVideoRaw) {
+             return geode::Err("FFmpeg API is not available.");
+diff --git a/include/render_settings.hpp b/include/render_settings.hpp
+index 8897e44..0070f06 100644
+--- a/include/render_settings.hpp
++++ b/include/render_settings.hpp
+@@ -2,6 +2,7 @@
+ 
+ #include <string>
+ #include <filesystem>
++#include <asp/fs/Path.hpp>
+ #include "export.hpp"
+ 
+ BEGIN_FFMPEG_NAMESPACE_V
+@@ -319,7 +320,7 @@ struct RenderSettings {
+     uint32_t m_width = 1920;
+     uint32_t m_height = 1080;
+     uint16_t m_fps = 60;
+-    std::filesystem::path m_outputFile;
++    asp::fs::Path m_outputFile;
+ };
+ 
+ END_FFMPEG_NAMESPACE_V
+\ No newline at end of file
+diff --git a/mod.json b/mod.json
+index efa2851..b1876a8 100644
+--- a/mod.json
++++ b/mod.json
+@@ -1,7 +1,7 @@
+ {
+-    "geode": "5.4.1",
++    "geode": "6.1.0",
+     "gd": {
+-        "win": "*",
++        "win": "2.2091",
+         "android": "*",
+         "mac": "*",
+         "ios": "*"
+diff --git a/src/audio_mixer.cpp b/src/audio_mixer.cpp
+index 6bc3620..2a7f5f6 100644
+--- a/src/audio_mixer.cpp
++++ b/src/audio_mixer.cpp
+@@ -142,7 +142,7 @@ geode::Result<std::vector<float>> resampleAudio(std::span<float> inputAudio, int
+ }
+ 
+ BEGIN_FFMPEG_NAMESPACE_V
+-    geode::Result<> AudioMixer::mixVideoAudio(const std::filesystem::path& videoFile, const std::filesystem::path& audioFile, const std::filesystem::path& outputMp4File) {
++    geode::Result<> AudioMixer::mixVideoAudio(asp::fs::PathView videoFile, asp::fs::PathView audioFile, asp::fs::PathView outputMp4File) {
+         constexpr int frameSize = 1024;
+ 
+         AVFormatContext* wavFormatContext = nullptr;
+@@ -164,7 +164,7 @@ BEGIN_FFMPEG_NAMESPACE_V
+         return res;
+     }
+ 
+-    geode::Result<> AudioMixer::mixVideoRaw(const std::filesystem::path& videoFile, std::span<float> raw, const std::filesystem::path &outputMp4File) {
++    geode::Result<> AudioMixer::mixVideoRaw(asp::fs::PathView videoFile, std::span<float> raw, asp::fs::PathView outputMp4File) {
+         constexpr int frameSize = 1024;
+     	constexpr uint32_t sampleRate = 44100;
+ 

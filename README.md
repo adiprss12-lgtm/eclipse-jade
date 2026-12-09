@@ -11,6 +11,7 @@ A build of the [Eclipse](https://eclipse.menu) mod menu for Geometry Dash with f
 1. Open the [Releases](../../releases/latest) page and download `eclipse.eclipse-menu.geode` from the latest release. (The `.sha256` file next to it is its checksum, if you want to check the download.)
 2. Put it in your Geode mods folder, replacing any other Eclipse `.geode` that's already there. To find the folder, open Geode in game, then the settings button, then **Open Mods Folder**.
 3. Restart Geometry Dash.
+4. Optional, only for recording video (**Auto WebM Clip**, the **Internal Recorder**): also download `eclipse.ffmpeg-api.geode` from the same release and put it next to Eclipse. It's the FFmpeg API mod built for Geode 6 by this repository (the official one is still for Geode 5). Auto Update doesn't update it.
 
 Everything is in the Eclipse menu (default key: `Tab`).
 
@@ -31,7 +32,7 @@ Most of Jade Lite's features already existed in Eclipse. The ones below are new 
 ### Level
 - **Shadow Mode:** every block and spike is a solid black silhouette on a plain background. Blocks and spikes the level fades or hides are still shown if you can touch them; decoration and anything without a hitbox is hidden. Options: background color, Hide Decorations, Black Icon.
 - **Custom StartPos:** place a StartPos anywhere in any level (with a button or keybind). It works with the StartPos Switcher, Start From % and respawning, and is saved per level. **Export** / **Import** a level's StartPos to share a practice setup.
-- **Attempt Replays:** records every normal-mode attempt as movement data (position and speed every physics tick, plus your clicks) instead of video, and plays it back in-game on the exact same path. **Auto Delete** keeps only attempts that reached a percentage you choose (default 50%) and the best few per level (default 10). **Race Ghost** shows an icon following your best attempt (or one you pin, like a friend's), also while you watch another attempt, so you can compare them. Replays can be exported and imported.
+- **Attempt Replays:** records every normal-mode attempt as movement data (position and speed every physics tick, plus your clicks) instead of video, and plays it back in-game on the exact same path. **Auto Delete** keeps only attempts that reached a percentage you choose (default 50%) and the best few per level (default 10). **Race Ghost** shows an icon following your best attempt (or one you pin, like a friend's), also while you watch another attempt, so you can compare them. Replays can be exported and imported. **Auto WebM Clip:** when an attempt ends (death or completion) at or above a percentage you set, the game replays it while recording a WebM video (no sound) sized to fit a limit (default 25 MB, Discord's free limit), then copies the file so you can paste it into Discord. Esc cancels. Needs `eclipse.ffmpeg-api.geode` (see Installing).
 - **Death Heatmap:** remembers where you die in each level and colors the progress bar (and optionally the level) by how often.
 - **No Camera Effects:** ignores zoom, offset, static and rotate camera triggers.
 - **Start From %:** starts the level from the nearest StartPos at or before a percentage.

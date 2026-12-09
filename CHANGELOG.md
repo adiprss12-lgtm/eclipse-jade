@@ -5,6 +5,8 @@ Every successful build of `main` is published as a release named `build-<number>
 ## Unreleased
 
 ### New
+- **Attempt Replays › Auto WebM Clip:** attempts that end at or above a percentage (default 50%) are replayed and recorded as a silent VP8 WebM sized for a limit (default 25 MB), then the file is copied to the clipboard. Also **Make Clip of Selected** and **Open Clips Folder** (newest 20 clips kept). Settings: Clip From, Max Clip Size, Clip Height (720), Clip FPS (60).
+- **FFmpeg API for Geode 6:** CI builds the FFmpeg API mod (needed for any video recording) from a pinned commit with a Geode 6.1 port (`ffmpeg-api/patches`) and publishes `eclipse.ffmpeg-api.geode` in every release. This also makes Eclipse's Internal Recorder available.
 - **Level › No Camera Effects:** ignores zoom, offset, static and rotate camera triggers (each can be turned off).
 - **Creator › Playtest Without StartPos:** editor playtests always start from the beginning of the level.
 - **Labels › Splits:** splits the level into equal sections and keeps your best time and best percentage for each, saved per level. Shown with the new "Splits" label preset (`splitsText`, `splitCurrent`, `splitTime`, `splitBest`, `splitDelta`, `splitDeltaText`).
@@ -17,6 +19,9 @@ Every successful build of `main` is published as a release named `build-<number>
 - **End Screen Info:** the completing attempt's jumps and time.
 
 ### Changed
+- **Auto Update** installs the release asset named after this mod (`eclipse.eclipse-menu.geode`), now that releases hold two mods. Releases upload Eclipse's file first so older builds (which take the first `.geode`) still update correctly.
+- The Internal Recorder can record without sound and report when the file is finished (used by Auto WebM Clip).
+- **Low FPS Pause** doesn't pause while a clip is being recorded.
 - **Attempt Replays:** the Replays list now shows every replay (replays recorded since the game started were missing from the ImGui menu) under a short name like `Bloodbath  67.42%  Dec 7, 16:26`, with the open level's replays first, best first. Typing in the list filters it (by level, percentage or date) and Enter picks the first match. Also applies to the Bot's replay list: it refreshes when opened, focuses the search box and supports Enter.
 - **Auto Update** only installs a download if its SHA-256 matches the checksum published with the release (`<file>.geode.sha256`, plus GitHub's own asset digest when there is one).
 - The single `eclipse-jade.patch` is now a series of patches in `patches/`, one per feature. See "How this repository works" in the README.
