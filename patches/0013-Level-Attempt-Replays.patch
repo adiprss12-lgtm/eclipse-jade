@@ -4,22 +4,22 @@ Date: Mon, 7 Dec 2026 16:26:30 +0200
 Subject: [PATCH 13/34] Level: Attempt Replays
 
 ---
- src/hacks/Level/AttemptReplays.cpp            | 1512 +++++++++++++++++
+ src/hacks/Level/AttemptReplays.cpp            | 1945 +++++++++++++++++
  .../components/DirectoryComboComponent.hpp    |    5 +-
  src/modules/gui/components/components.cpp     |   30 +
  .../gui/components/filesystem-combo.hpp       |   18 +
  src/modules/gui/imgui/components/theme.cpp    |   52 +-
  src/modules/recorder/recorder.cpp             |   32 +-
  src/modules/recorder/recorder.hpp             |    9 +
- 7 files changed, 1636 insertions(+), 22 deletions(-)
+ 7 files changed, 2069 insertions(+), 22 deletions(-)
  create mode 100644 src/hacks/Level/AttemptReplays.cpp
 
 diff --git a/src/hacks/Level/AttemptReplays.cpp b/src/hacks/Level/AttemptReplays.cpp
 new file mode 100644
-index 0000000..d767556
+index 0000000..d00c6a3
 --- /dev/null
 +++ b/src/hacks/Level/AttemptReplays.cpp
-@@ -0,0 +1,1512 @@
+@@ -0,0 +1,1945 @@
 +#include <asp/fs/fs.hpp>
 +#include <modules/config/config.hpp>
 +#include <modules/gui/gui.hpp>
@@ -39,6 +39,7 @@ index 0000000..d767556
 +#include <Geode/binding/PauseLayer.hpp>
 +#include <Geode/binding/SimplePlayer.hpp>
 +#include <Geode/binding/StartPosObject.hpp>
++#include <Geode/modify/CCEGLView.hpp>
 +#include <Geode/modify/CCScheduler.hpp>
 +#include <Geode/modify/EndLevelLayer.hpp>
 +#include <Geode/modify/GJBaseGameLayer.hpp>
@@ -52,6 +53,8 @@ index 0000000..d767556
 +#include <algorithm>
 +#include <atomic>
 +#include <chrono>
++#include <condition_variable>
++#include <deque>
 +#include <memory>
 +#include <optional>
 +#include <cctype>
@@ -66,6 +69,7 @@ index 0000000..d767556
 +#ifdef GEODE_IS_WINDOWS
 +
 +#include <Windows.h>
++#include <Geode/cocos/platform/win32/CCGL.h>
 +
 +namespace eclipse::hacks::Level {
 +    // English text for this feature (used until the translations repository has these keys)
@@ -114,7 +118,7 @@ index 0000000..d767556
 +        {"level.attemptreplays.msg.alreadyimported", "That replay is already in the list."},
 +        {"level.attemptreplays.msg.filefailed", "Couldn't do that: {0}"},
 +        {"level.attemptreplays.clip", "Auto WebM Clip"},
-+        {"level.attemptreplays.clip.desc", "When an attempt ends (death or completion) at or above Clip From, the game replays it and records it as a WebM video (no sound), then copies the file so you can paste it into Discord or a folder. You watch the replay while it records; press Esc to cancel. Needs the FFmpeg API mod (eclipse.ffmpeg-api.geode from the same release)."},
++        {"level.attemptreplays.clip.desc", "When an attempt ends (death or completion) at or above Clip From, it becomes a WebM video (no sound) and the file is copied so you can paste it into Discord or a folder. See Clip Mode for how it's recorded. Needs the FFmpeg API mod (eclipse.ffmpeg-api.geode from the same release)."},
 +        {"level.attemptreplays.clip.from", "Clip From"},
 +        {"level.attemptreplays.clip.from.desc", "Attempts that end at or above this percentage get a clip."},
 +        {"level.attemptreplays.clip.maxmb", "Max Clip Size"},
@@ -137,6 +141,11 @@ index 0000000..d767556
 +        {"level.attemptreplays.clip.msg.noffmpeg", "Auto WebM Clip needs the FFmpeg API mod (eclipse.ffmpeg-api.geode from the same release as this Eclipse build)."},
 +        {"level.attemptreplays.clip.msg.busy", "Still finishing the last clip, try again in a moment."},
 +        {"level.attemptreplays.clip.msg.recorder", "The Internal Recorder is recording, so no clip was made."},
++        {"level.attemptreplays.clip.mode", "Clip Mode"},
++        {"level.attemptreplays.clip.mode.desc", "Replay: after the attempt, the game replays it while recording (best quality, but you wait while it records; Esc cancels). Live: every attempt is recorded while you play and the clip is ready the moment it ends (uses some CPU while playing; records exactly what's on screen)."},
++        {"level.attemptreplays.clip.mode.replay", "Replay"},
++        {"level.attemptreplays.clip.mode.live", "Live"},
++        {"level.attemptreplays.clip.msg.nolive", "Live clips aren't supported with this graphics driver. Use Clip Mode: Replay."},
 +    };
 +
 +    /// Attempt Replays: records every normal-mode attempt as movement data instead of video. Every physics
@@ -544,6 +553,37 @@ index 0000000..d767556
 +        static int s_clipTailFrames = -1;   // frames still to record after the level completes (-1 = not completed)
 +        static float s_clipFps = 60.f;
 +
++        // Auto WebM Clip, Live mode (see "Live mode" below)
++        struct LiveSession {
++            struct Item {
++                std::vector<uint8_t> pixels;
++                int repeat = 1;
++            };
++
++            // shared with the encoder thread
++            std::mutex mutex;
++            std::condition_variable wake;
++            std::deque<Item> queue;
++            std::vector<std::vector<uint8_t>> spare; // buffers to reuse
++            bool finishing = false;  // no more frames: finish the file
++            bool discard = false;    // throw the file away
++            std::string error;
++
++            // main thread only
++            ffmpeg::RenderSettings settings;
++            asp::fs::Path tempPath;
++            std::string finalName;
++            double gameTime = 0.0;        // seconds of play recorded
++            int64_t framesDue = 0;        // video frames handed to the encoder so far (with repeats)
++            int64_t completedAtFrame = -1;
++            bool keep = false;            // the attempt earned a clip
++            bool closed = false;
++        };
++
++        static std::shared_ptr<LiveSession> s_live; // the attempt being recorded live
++        static void arLiveClose(bool keep);
++        static bool arClipLive() { return config::get<int>("level.attemptreplays.clip.mode", 0) == 1; }
++
 +        static void arNotify(std::string const& text, geode::NotificationIcon icon) {
 +            geode::Notification::create(text, icon)->show();
 +        }
@@ -586,11 +626,23 @@ index 0000000..d767556
 +            s_recording = false;
 +            s_record.ending = ending;
 +            s_record.endPercent = ending == Ending::Completed ? 100.0 : utils::getActualProgress(pl);
++            bool clipWorthy = s_record.frames.size() >= 30 && ending != Ending::Stopped
++                && arFeatureEnabled() && config::get<bool>("level.attemptreplays.clip", false)
++                && s_record.endPercent + 1e-6 >= config::get<float>("level.attemptreplays.clip.from", 50.f);
++            if (s_live) {
++                if (clipWorthy) {
++                    // keep recording the death effect / level complete, until the restart (or the tail runs out)
++                    s_live->keep = true;
++                    auto name = fileName(s_record);
++                    s_live->finalName = name.substr(0, name.size() - 4) + ".webm";
++                    if (ending == Ending::Completed) s_live->completedAtFrame = s_live->framesDue;
++                } else {
++                    arLiveClose(false);
++                }
++            }
 +            if (s_record.frames.size() >= 30) { // ignore instant restarts
-+                bool clipWorthy = ending != Ending::Stopped
-+                    && arFeatureEnabled() && config::get<bool>("level.attemptreplays.clip", false)
-+                    && s_record.endPercent + 1e-6 >= config::get<float>("level.attemptreplays.clip.from", 50.f);
-+                if (clipWorthy) s_clipQueued = s_record; // made when the level restarts (GD's respawn, or the end screen)
++                // Replay mode: made when the level restarts (GD's respawn, or the end screen)
++                if (clipWorthy && !s_live && !arClipLive()) s_clipQueued = s_record;
 +                arOfferGhost(s_record);
 +                saveInBackground(std::move(s_record));
 +            }
@@ -905,6 +957,7 @@ index 0000000..d767556
 +
 +        constexpr float CLIP_TAIL_SECONDS = 2.5f; // recorded after a completion (the level complete effect)
 +        constexpr size_t CLIPS_KEPT = 20;
++        constexpr int CLIP_MAX_FRAMES_PER_DRAW = 16;
 +
 +        static recorder::Recorder s_clipRecorder;
 +        static geode::Notification* s_clipNotice = nullptr; // retained while shown
@@ -1011,6 +1064,8 @@ index 0000000..d767556
 +            }
 +        }
 +
++        static void arClipDeliver(asp::fs::Path const& path);
++
 +        /// The encoder finished writing the file (main thread).
 +        static void arClipFinished(asp::fs::Path path, bool ok) {
 +            s_clipBusy = false;
@@ -1022,6 +1077,11 @@ index 0000000..d767556
 +                return;
 +            }
 +
++            arClipDeliver(path);
++        }
++
++        /// A finished clip file: copy it to the clipboard and say so.
++        static void arClipDeliver(asp::fs::Path const& path) {
 +            double sizeMB = 0.0;
 +            if (auto data = geode::utils::file::readBinary(path)) sizeMB = data.unwrap().size() / 1'000'000.0;
 +            auto sizeText = fmt::format("{:.1f}", sizeMB);
@@ -1180,6 +1240,340 @@ index 0000000..d767556
 +            geode::utils::file::openFolder(dir);
 +        }
 +
++
++        /* ---------- Auto WebM Clip: Live mode ---------- */
++        // Live mode records every normal attempt while you play, so there's nothing to wait for afterwards:
++        // after each drawn frame the window's picture is scaled into a small framebuffer on the GPU and read
++        // back asynchronously (pixel buffer objects, so the game never waits for the GPU), then a background
++        // thread encodes it. Attempts that don't earn a clip are thrown away when they end.
++        // The bitrate has to be picked before the attempt's length is known: it assumes the attempt reaches
++        // 100%, from the level's length, so any attempt fits the size limit.
++
++        constexpr size_t LIVE_QUEUE_FRAMES = 8;  // frames waiting for the encoder; beyond that, frames are repeated
++        constexpr int LIVE_PBO_COUNT = 3;
++        constexpr int LIVE_MAX_REPEAT = 8;       // a long hitch doesn't become a long freeze in the video
++
++        static uint32_t s_liveCounter = 0;
++        static std::optional<bool> s_liveEncoderAvailable;
++
++        struct LiveCapture {
++            GLuint fbo = 0, texture = 0;
++            GLuint pbo[LIVE_PBO_COUNT]{};
++            int width = 0, height = 0;
++            struct Pending {
++                std::weak_ptr<LiveSession> session;
++                int repeat = 0;
++                bool used = false;
++            } pending[LIVE_PBO_COUNT];
++            int next = 0;
++            bool broken = false;
++        };
++        static LiveCapture s_cap;
++
++
++        static bool arLiveGLAvailable() {
++            return glBlitFramebuffer && glGenBuffers && glBindBuffer && glBufferData && glMapBuffer && glUnmapBuffer
++                && glGenFramebuffers && glBindFramebuffer && glFramebufferTexture2D && glCheckFramebufferStatus
++                && glDeleteBuffers && glDeleteFramebuffers;
++        }
++
++        static void arLiveReleaseGL() {
++            if (s_cap.pbo[0]) glDeleteBuffers(LIVE_PBO_COUNT, s_cap.pbo);
++            if (s_cap.fbo) glDeleteFramebuffers(1, &s_cap.fbo);
++            if (s_cap.texture) glDeleteTextures(1, &s_cap.texture);
++            for (auto& pbo : s_cap.pbo) pbo = 0;
++            s_cap.fbo = s_cap.texture = 0;
++            for (auto& pending : s_cap.pending) pending = {};
++            s_cap.width = s_cap.height = 0;
++        }
++
++        static bool arLiveSetupGL(int width, int height) {
++            if (s_cap.broken) return false;
++            if (s_cap.fbo && s_cap.width == width && s_cap.height == height) return true;
++            if (!arLiveGLAvailable()) {
++                s_cap.broken = true;
++                return false;
++            }
++            arLiveReleaseGL();
++
++            GLint oldFbo = 0, oldTexture = 0, oldPack = 0;
++            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFbo);
++            glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldTexture);
++            glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &oldPack);
++            while (glGetError() != GL_NO_ERROR) {}
++
++            glGenTextures(1, &s_cap.texture);
++            glBindTexture(GL_TEXTURE_2D, s_cap.texture);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++            glGenFramebuffers(1, &s_cap.fbo);
++            glBindFramebuffer(GL_FRAMEBUFFER, s_cap.fbo);
++            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_cap.texture, 0);
++            bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++
++            glGenBuffers(LIVE_PBO_COUNT, s_cap.pbo);
++            for (auto pbo : s_cap.pbo) {
++                glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
++                glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(width) * height * 4, nullptr, GL_STREAM_READ);
++            }
++
++            glBindBuffer(GL_PIXEL_PACK_BUFFER, oldPack);
++            glBindFramebuffer(GL_FRAMEBUFFER, oldFbo);
++            glBindTexture(GL_TEXTURE_2D, oldTexture);
++
++            if (!complete || glGetError() != GL_NO_ERROR) {
++                arLiveReleaseGL();
++                s_cap.broken = true;
++                return false;
++            }
++            s_cap.width = width;
++            s_cap.height = height;
++            return true;
++        }
++
++        static void arLiveEnqueue(LiveSession& session, uint8_t const* data, size_t size, int repeat) {
++            std::lock_guard lock(session.mutex);
++            if (session.queue.size() >= LIVE_QUEUE_FRAMES) {
++                session.queue.back().repeat += repeat; // the encoder is behind: show the previous frame longer
++                return;
++            }
++            std::vector<uint8_t> buffer;
++            if (!session.spare.empty()) {
++                buffer = std::move(session.spare.back());
++                session.spare.pop_back();
++            }
++            buffer.assign(data, data + size);
++            session.queue.push_back({std::move(buffer), repeat});
++            session.wake.notify_one();
++        }
++
++        /// Hands a finished GPU read-back to its session's encoder.
++        static void arLiveCollect(int slot) {
++            auto& pending = s_cap.pending[slot];
++            if (!pending.used) return;
++            pending.used = false;
++            auto session = pending.session.lock();
++            if (!session || session->closed) return;
++
++            GLint oldPack = 0;
++            glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &oldPack);
++            glBindBuffer(GL_PIXEL_PACK_BUFFER, s_cap.pbo[slot]);
++            if (auto* data = static_cast<uint8_t const*>(glMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY))) {
++                arLiveEnqueue(*session, data, static_cast<size_t>(s_cap.width) * s_cap.height * 4, pending.repeat);
++                glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
++            }
++            glBindBuffer(GL_PIXEL_PACK_BUFFER, oldPack);
++        }
++
++        /// Copies what's on screen right now into the next pixel buffer (read back a few frames later).
++        static void arLiveCapture(std::shared_ptr<LiveSession> const& session, int repeat) {
++            int slot = s_cap.next;
++            arLiveCollect(slot); // the oldest read-back is done by now
++
++            auto frame = utils::get<cocos2d::CCEGLView>()->getFrameSize();
++            GLint srcWidth = static_cast<GLint>(frame.width), srcHeight = static_cast<GLint>(frame.height);
++            if (srcWidth <= 0 || srcHeight <= 0) return;
++
++            GLint oldRead = 0, oldDraw = 0, oldPack = 0;
++            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldRead);
++            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDraw);
++            glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &oldPack);
++            while (glGetError() != GL_NO_ERROR) {}
++
++            // scale the window's picture down, upside down (video rows go top to bottom)
++            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
++            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_cap.fbo);
++            glBlitFramebuffer(0, 0, srcWidth, srcHeight, 0, s_cap.height, s_cap.width, 0, GL_COLOR_BUFFER_BIT, GL_LINEAR);
++
++            glBindFramebuffer(GL_READ_FRAMEBUFFER, s_cap.fbo);
++            glBindBuffer(GL_PIXEL_PACK_BUFFER, s_cap.pbo[slot]);
++            glPixelStorei(GL_PACK_ALIGNMENT, 1);
++            glReadPixels(0, 0, s_cap.width, s_cap.height, GL_RGBA, GL_UNSIGNED_BYTE, nullptr); // returns right away
++
++            glBindBuffer(GL_PIXEL_PACK_BUFFER, oldPack);
++            glBindFramebuffer(GL_READ_FRAMEBUFFER, oldRead);
++            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDraw);
++
++            if (glGetError() != GL_NO_ERROR) {
++                geode::log::warn("Attempt Replays: live capture isn't supported here (OpenGL error), turning it off until restart");
++                s_cap.broken = true;
++                return;
++            }
++            s_cap.pending[slot] = {session, repeat, true};
++            s_cap.next = (slot + 1) % LIVE_PBO_COUNT;
++        }
++
++        /// Collects the session's remaining read-backs, oldest first.
++        static void arLiveFlush(std::shared_ptr<LiveSession> const& session) {
++            for (int i = 0; i < LIVE_PBO_COUNT; ++i) {
++                int slot = (s_cap.next + i) % LIVE_PBO_COUNT;
++                if (s_cap.pending[slot].used && s_cap.pending[slot].session.lock() == session) arLiveCollect(slot);
++            }
++        }
++
++        static void arLiveFinished(std::shared_ptr<LiveSession> session, bool ok, bool discarded) {
++            if (discarded || !ok) {
++                (void) asp::fs::remove(session->tempPath);
++                if (!discarded) {
++                    std::string error;
++                    {
++                        std::lock_guard lock(session->mutex);
++                        error = session->error;
++                    }
++                    arNotify(i18n::format("level.attemptreplays.clip.msg.failed", error), geode::NotificationIcon::Error);
++                }
++                return;
++            }
++            auto path = clipsDir() / session->finalName;
++            if (!asp::fs::rename(session->tempPath, path)) path = session->tempPath;
++            arClipDeliver(path);
++        }
++
++        /// The encoder thread of one live session.
++        static void arLiveThread(std::shared_ptr<LiveSession> session) {
++            geode::utils::thread::setName("Attempt Replays Live Clip");
++            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); // the game comes first
++
++            ffmpeg::events::Recorder encoder;
++            bool ok = encoder.isValid();
++            bool initialized = false;
++            std::string error;
++            if (ok) {
++                auto res = encoder.init(session->settings);
++                initialized = true;
++                if (!res) {
++                    ok = false;
++                    error = res.unwrapErr();
++                }
++            } else {
++                error = "FFmpeg API is not available";
++            }
++
++            while (true) {
++                LiveSession::Item item;
++                {
++                    std::unique_lock lock(session->mutex);
++                    session->wake.wait(lock, [&] { return !session->queue.empty() || session->finishing || session->discard; });
++                    if (session->discard) {
++                        session->queue.clear();
++                        break;
++                    }
++                    if (session->queue.empty()) break; // finishing, and everything is written
++                    item = std::move(session->queue.front());
++                    session->queue.pop_front();
++                }
++                for (int i = 0; ok && i < item.repeat; ++i) {
++                    auto res = encoder.writeFrame(item.pixels);
++                    if (!res) {
++                        ok = false;
++                        error = res.unwrapErr();
++                    }
++                }
++                std::lock_guard lock(session->mutex);
++                session->spare.push_back(std::move(item.pixels));
++            }
++
++            if (initialized) encoder.stop();
++
++            bool discarded;
++            {
++                std::lock_guard lock(session->mutex);
++                discarded = session->discard;
++                if (!error.empty()) session->error = error;
++            }
++            geode::queueInMainThread([session, ok, discarded] { arLiveFinished(session, ok, discarded); });
++        }
++
++        /// Ends the live recording of the current attempt: finish the file (keep) or throw it away.
++        static void arLiveClose(bool keep) {
++            auto session = std::move(s_live);
++            s_live.reset();
++            if (!session || session->closed) return;
++            if (keep) arLiveFlush(session);
++            session->closed = true;
++            {
++                std::lock_guard lock(session->mutex);
++                if (keep) session->finishing = true;
++                else session->discard = true;
++            }
++            session->wake.notify_all();
++        }
++
++        /// Starts recording the attempt that just started (Live mode).
++        static void arLiveStart(PlayLayer* pl) {
++            if (s_live) arLiveClose(s_live->keep);
++            if (!arFeatureEnabled() || !config::get<bool>("level.attemptreplays.clip", false) || !arClipLive()) return;
++            if (s_cap.broken || DSPRecorder::get()->isRecording()) return;
++            if (!s_liveEncoderAvailable) {
++                auto codecs = recorder::Recorder::getAvailableCodecs();
++                s_liveEncoderAvailable = std::ranges::find(codecs, "libvpx") != codecs.end();
++                if (!*s_liveEncoderAvailable)
++                    arNotify(i18n::get_("level.attemptreplays.clip.msg.noffmpeg"), geode::NotificationIcon::Error);
++            }
++            if (!*s_liveEncoderAvailable) return;
++
++            auto dir = clipsDir();
++            if (!dir.exists() && !asp::fs::createDirAll(dir)) return;
++
++            int height = std::clamp(config::get<int>("level.attemptreplays.clip.height", 720), 144, 2160) & ~1;
++            auto design = utils::get<cocos2d::CCEGLView>()->getDesignResolutionSize();
++            float aspect = design.height > 0.f ? design.width / design.height : 16.f / 9.f;
++            int width = static_cast<int>(std::round(height * aspect / 2.f)) * 2;
++            int fps = std::clamp(config::get<int>("level.attemptreplays.clip.fps", 60), 10, 240);
++
++            if (!arLiveSetupGL(width, height)) {
++                arNotify(i18n::get_("level.attemptreplays.clip.msg.nolive"), geode::NotificationIcon::Warning);
++                return;
++            }
++
++            // assume the attempt goes all the way to 100% (the level's length is known for every 2.2 level)
++            double levelSeconds = pl->m_level && pl->m_level->m_timestamp > 0
++                ? pl->m_level->m_timestamp / 240.0
++                : pl->m_levelLength / 311.58; // normal speed, for levels without a length
++            if (!(levelSeconds > 1.0 && levelSeconds < 3600.0)) levelSeconds = 120.0;
++            double startPercent = std::clamp<double>(utils::getActualProgress(pl), 0.0, 99.0);
++            double seconds = levelSeconds * (1.0 - startPercent / 100.0) + CLIP_TAIL_SECONDS + 1.0;
++            double maxMB = std::clamp<double>(config::get<float>("level.attemptreplays.clip.maxmb", 25.f), 1.0, 10'000.0);
++            double bitrate = std::clamp(maxMB * 1'000'000.0 * 8.0 * 0.9 / std::max(seconds, 1.0), 300'000.0, 12'000'000.0);
++
++            auto session = std::make_shared<LiveSession>();
++            auto& settings = session->settings;
++            settings.m_codec = "libvpx";
++            settings.m_bitrate = static_cast<int64_t>(bitrate);
++            settings.m_fps = static_cast<uint16_t>(fps);
++            settings.m_width = width;
++            settings.m_height = height;
++            settings.m_hardwareAccelerationType = ffmpeg::HardwareAccelerationType::NONE;
++            settings.m_colorspaceFilters = "";
++            settings.m_doVerticalFlip = false; // flipped on the GPU already
++            session->tempPath = dir / fmt::format(".live-{}.webm", ++s_liveCounter); // renamed when kept
++            settings.m_outputFile = session->tempPath;
++
++            std::thread(arLiveThread, session).detach();
++            s_live = std::move(session);
++        }
++
++        /// After each drawn frame (before the menu overlay): hand out the video frames that are due.
++        static void arLiveOnFrameDrawn() {
++            auto& session = *s_live;
++            if (session.closed || !utils::get<PlayLayer>()) return;
++            int64_t target = static_cast<int64_t>(session.gameTime * session.settings.m_fps);
++            int64_t due = target - session.framesDue;
++            if (due <= 0) return; // e.g. a 144 Hz screen and a 60 fps clip: not every frame is needed
++            session.framesDue = target;
++            arLiveCapture(s_live, static_cast<int>(std::min<int64_t>(due, LIVE_MAX_REPEAT)));
++            if (s_cap.broken) {
++                arNotify(i18n::get_("level.attemptreplays.clip.msg.nolive"), geode::NotificationIcon::Warning);
++                return arLiveClose(false);
++            }
++
++            if (session.completedAtFrame >= 0
++                && session.framesDue - session.completedAtFrame >= static_cast<int64_t>(CLIP_TAIL_SECONDS * session.settings.m_fps))
++                arLiveClose(true);
++        }
++
 +        class $hack(AttemptReplays) {
 +            void init() override {
 +                config::setIfEmpty("level.attemptreplays", false);
@@ -1193,6 +1587,7 @@ index 0000000..d767556
 +                config::setIfEmpty("level.attemptreplays.clip.maxmb", 25.f);
 +                config::setIfEmpty("level.attemptreplays.clip.height", 720);
 +                config::setIfEmpty("level.attemptreplays.clip.fps", 60);
++                config::setIfEmpty("level.attemptreplays.clip.mode", 0);
 +
 +                auto tab = gui::MenuTab::find("tab.level");
 +                tab->addToggle("level.attemptreplays")
@@ -1232,6 +1627,12 @@ index 0000000..d767556
 +                       options->addButton("level.attemptreplays.ghost.pin")->setDescription()->callback(arPinSelectedGhost);
 +                       options->addButton("level.attemptreplays.ghost.unpin")->setDescription()->callback(arUnpinGhost);
 +                       options->addToggle("level.attemptreplays.clip")->setDescription()->handleKeybinds();
++                       options->addCombo("level.attemptreplays.clip.mode", "level.attemptreplays.clip.mode", {
++                                  i18n::get_("level.attemptreplays.clip.mode.replay"),
++                                  i18n::get_("level.attemptreplays.clip.mode.live"),
++                              }, 0)
++                              ->setDescription()
++                              ->callback([](int) { if (s_live) arLiveClose(false); }); // takes effect from the next attempt
 +                       options->addInputFloat("level.attemptreplays.clip.from", 0.f, 100.f, "%.0f%%")->setDescription();
 +                       options->addInputFloat("level.attemptreplays.clip.maxmb", 1.f, 10000.f, "%.0f MB")->setDescription();
 +                       options->addInputInt("level.attemptreplays.clip.height", 144, 2160)
@@ -1257,6 +1658,15 @@ index 0000000..d767556
 +                    config::set<std::string_view>("level.attemptreplays.selected", "");
 +
 +                cleanUpInBackground(); // apply Auto Delete to what's already there
++
++                // live clips that were still being recorded when the game closed
++                if (auto iter = asp::fs::iterDir(clipsDir())) {
++                    for (auto item : iter.unwrap()) {
++                        if (!item) continue;
++                        auto const& path = item.unwrap().path;
++                        if (std::string(path.filename().value_or("").view()).starts_with(".live-")) (void) asp::fs::remove(path);
++                    }
++                }
 +            }
 +
 +            [[nodiscard]] bool isCheating() const override { return s_playing; }
@@ -1314,6 +1724,7 @@ index 0000000..d767556
 +            void resetLevel() override {
 +                if (s_clipActive) arClipStop(true); // the recorded attempt is over (its death)
 +                if (s_recording) arFinishRecording(this, Ending::Stopped); // restarted mid-attempt
++                if (s_live) arLiveClose(s_live->keep);
 +
 +                // an attempt earned a clip: this restart (GD's respawn, or Replay on the end screen) plays it back
 +                if (s_clipQueued && !s_playPending) {
@@ -1354,6 +1765,7 @@ index 0000000..d767556
 +                }
 +
 +                arStartRecording(this);
++                if (s_recording) arLiveStart(this);
 +                s_ghostIndex = 0;
 +                arRequestGhost(this);
 +            }
@@ -1386,6 +1798,7 @@ index 0000000..d767556
 +                s_clipQueued.reset();
 +                s_clipPending = false;
 +                arClipStop(false);
++                if (s_live) arLiveClose(s_live->keep);
 +                arStopPlayback();
 +                arForgetGhost();
 +                PlayLayer::onQuit();
@@ -1414,6 +1827,18 @@ index 0000000..d767556
 +            }
 +        };
 +
++        /// Live mode grabs the finished picture right before it's shown, before the menu overlay is drawn on top.
++        class $modify(AttemptReplaysViewHook, cocos2d::CCEGLView) {
++            static void onModify(auto& self) {
++                FIRST_PRIORITY("cocos2d::CCEGLView::swapBuffers");
++            }
++
++            void swapBuffers() override {
++                if (s_live) arLiveOnFrameDrawn();
++                CCEGLView::swapBuffers();
++            }
++        };
++
 +        /// While a clip is recorded, every game update is exactly one clip frame.
 +        class $modify(AttemptReplaysSchedulerHook, cocos2d::CCScheduler) {
 +            static void onModify(auto& self) {
@@ -1423,12 +1848,18 @@ index 0000000..d767556
 +
 +            void update(float dt) override {
 +                if (!s_clipActive) return CCScheduler::update(dt);
++                // several clip frames per drawn frame, so the FPS cap / vsync doesn't limit how fast a clip is made;
++                // stop after ~20 ms so the window stays responsive (and Esc still works)
 +                auto* view = utils::get<cocos2d::CCEGLView>();
-+                view->m_fScaleX = s_clipNewScale.width;
-+                view->m_fScaleY = s_clipNewScale.height;
-+                CCScheduler::update(1.f / s_clipFps);
-+                view->m_fScaleX = s_clipOldScale.width;
-+                view->m_fScaleY = s_clipOldScale.height;
++                auto start = std::chrono::steady_clock::now();
++                for (int i = 0; i < CLIP_MAX_FRAMES_PER_DRAW && s_clipActive; ++i) {
++                    view->m_fScaleX = s_clipNewScale.width;
++                    view->m_fScaleY = s_clipNewScale.height;
++                    CCScheduler::update(1.f / s_clipFps);
++                    view->m_fScaleX = s_clipOldScale.width;
++                    view->m_fScaleY = s_clipOldScale.height;
++                    if (std::chrono::steady_clock::now() - start > std::chrono::milliseconds(20)) break;
++                }
 +            }
 +        };
 +
@@ -1451,6 +1882,8 @@ index 0000000..d767556
 +            void update(float dt) override {
 +                if (s_clipActive && m_gameState.m_currentProgress > 0 && this->arIsThePlayLayer())
 +                    arClipCaptureFrame(utils::get<PlayLayer>());
++                if (s_live && !s_live->closed && this->arIsThePlayLayer())
++                    s_live->gameTime += dt; // paused time doesn't count
 +                GJBaseGameLayer::update(dt);
 +            }
 +

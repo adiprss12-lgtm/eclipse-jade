@@ -10,7 +10,7 @@ Subject: [PATCH 34/34] Docs: Jade Lite parity table
 
 diff --git a/JADE-LITE-PARITY.md b/JADE-LITE-PARITY.md
 new file mode 100644
-index 0000000..52ba888
+index 0000000..11f8427
 --- /dev/null
 +++ b/JADE-LITE-PARITY.md
 @@ -0,0 +1,205 @@
@@ -69,7 +69,7 @@ index 0000000..52ba888
 +| StartPos Switcher, Smart StartPos | Existing |
 +| Auto StartPos / Start From % | **New** – Level › Start From % (uses the nearest StartPos at/before the %) |
 +| Section Loop | **New** – Level › Section Loop |
-+| Last Death Replay | **New** – Level › Attempt Replays (records every normal-mode attempt as movement + clicks and replays it in-game; Auto Delete keeps only attempts past a set % and the best N per level; Race Ghost follows your best or a pinned attempt, also while watching another one; replays can be exported and imported; Auto WebM Clip records attempts past a set % as a WebM and copies the file to the clipboard) |
++| Last Death Replay | **New** – Level › Attempt Replays (records every normal-mode attempt as movement + clicks and replays it in-game; Auto Delete keeps only attempts past a set % and the best N per level; Race Ghost follows your best or a pinned attempt, also while watching another one; replays can be exported and imported; Auto WebM Clip records attempts past a set % as a WebM, either replayed afterwards or live while you play, and copies the file to the clipboard) |
 +| (extra) Death heatmap | **New** – Level › Death Heatmap (counts deaths per 0.5% of each level, colors the progress bar and optionally the level) |
 +| Frame Stepper | Existing |
 +| Pathfinder | Not added (an automated level solver; a project of its own) |

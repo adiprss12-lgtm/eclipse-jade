@@ -5,6 +5,7 @@ Every successful build of `main` is published as a release named `build-<number>
 ## Unreleased
 
 ### New
+- **Auto WebM Clip › Clip Mode: Live:** every normal attempt is recorded while you play (the screen is scaled and read back on the GPU without waiting, and encoded on a low-priority background thread); attempts that don't reach Clip From are thrown away, and a clip is copied the moment its attempt ends. The bitrate assumes the attempt reaches 100% (from the level's length), so any attempt fits the size limit.
 - **Attempt Replays › Auto WebM Clip:** attempts that end at or above a percentage (default 50%) are replayed and recorded as a silent VP8 WebM sized for a limit (default 25 MB), then the file is copied to the clipboard. Also **Make Clip of Selected** and **Open Clips Folder** (newest 20 clips kept). Settings: Clip From, Max Clip Size, Clip Height (720), Clip FPS (60).
 - **FFmpeg API for Geode 6:** CI builds the FFmpeg API mod (needed for any video recording) from a pinned commit with a Geode 6.1 port (`ffmpeg-api/patches`) and publishes `eclipse.ffmpeg-api.geode` in every release. This also makes Eclipse's Internal Recorder available.
 - **Level › No Camera Effects:** ignores zoom, offset, static and rotate camera triggers (each can be turned off).
@@ -19,6 +20,7 @@ Every successful build of `main` is published as a release named `build-<number>
 - **End Screen Info:** the completing attempt's jumps and time.
 
 ### Changed
+- **Auto WebM Clip (Replay mode) is about 4-6x faster:** FFmpeg API encodes VP8/VP9 in libvpx's real-time mode on up to 4 threads (was the slow "good" mode on one thread: 32 fps -> 196 fps at 720p in a benchmark), and up to 16 clip frames are recorded per drawn frame, so the FPS cap / vsync no longer limits it.
 - **Auto Update** installs the release asset named after this mod (`eclipse.eclipse-menu.geode`), now that releases hold two mods. Releases upload Eclipse's file first so older builds (which take the first `.geode`) still update correctly.
 - The Internal Recorder can record without sound and report when the file is finished (used by Auto WebM Clip).
 - **Low FPS Pause** doesn't pause while a clip is being recorded.

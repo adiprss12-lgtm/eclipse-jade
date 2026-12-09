@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: itamarno1 <108625053+itamarno1@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 17:36:34 +0200
+Subject: [PATCH 2/2] libvpx: real-time mode on a few threads (about 5x faster
+ WebM encoding)
+
+---
+ src/recorder.cpp | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/src/recorder.cpp b/src/recorder.cpp
+index 5816225..ca19002 100644
+--- a/src/recorder.cpp
++++ b/src/recorder.cpp
+@@ -1,6 +1,9 @@
+ #include "recorder.hpp"
+ #include "utils.hpp"
+ 
++#include <algorithm>
++#include <thread>
++
+ extern "C" {
+     #include <libavcodec/avcodec.h>
+     #include <libavformat/avformat.h>
+@@ -91,7 +94,20 @@ geode::Result<> Recorder::Impl::init(const RenderSettings& settings) {
+     else
+         geode::log::info("Codec {} supports pixel format.", settings.m_codec);
+ 
+-    if (ret = avcodec_open2(m_codecContext, m_codec, nullptr); ret < 0)
++    // libvpx (VP8/VP9, used for WebM) defaults to its slow "good quality" mode on one thread, which encodes
++    // 720p at ~30 fps: far slower than the game renders. Real-time mode on a few threads is ~5x faster
++    // for a small quality loss.
++    AVDictionary* codecOptions = nullptr;
++    if (m_codec->id == AV_CODEC_ID_VP8 || m_codec->id == AV_CODEC_ID_VP9) {
++        av_dict_set(&codecOptions, "deadline", "realtime", 0);
++        av_dict_set(&codecOptions, "cpu-used", "8", 0);
++        if (m_codec->id == AV_CODEC_ID_VP9) av_dict_set(&codecOptions, "row-mt", "1", 0);
++        m_codecContext->thread_count = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 2, 1, 4);
++    }
++
++    ret = avcodec_open2(m_codecContext, m_codec, &codecOptions);
++    av_dict_free(&codecOptions);
++    if (ret < 0)
+         return geode::Err("Could not open codec: " + utils::getErrorString(ret));
+ 
+     if (m_formatContext->oformat->flags & AVFMT_GLOBALHEADER)
